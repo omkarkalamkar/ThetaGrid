@@ -84,6 +84,24 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
   }, [sortedPositions, optionChain, marketData]);
 
   const totalPnL = enrichedPositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
+  
+  // Calculate overall Profit Left (current market value of all positions)
+  const totalProfitLeft = enrichedPositions.reduce((acc, pos) => {
+    const qty = parseInt(pos.netqty || 0)
+    if (qty === 0) return acc
+    const ltp = parseFloat(pos.ltp || 0)
+    const lotSize = parseInt(pos.lotsize || 1)
+    return acc + (ltp * Math.abs(qty) * lotSize)
+  }, 0)
+  
+  // Calculate Net Value (avg price × lot size × qty for all positions)
+  const netValue = enrichedPositions.reduce((acc, pos) => {
+    const qty = parseInt(pos.netqty || 0)
+    if (qty === 0) return acc
+    const avgPrice = parseFloat(pos.netprice || 0)
+    const lotSize = parseInt(pos.lotsize || 1)
+    return acc + (avgPrice * Math.abs(qty) * lotSize)
+  }, 0)
 
   const handleLogout = async () => {
     try {
@@ -212,6 +230,24 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
           {/* Right Side: Metrics */}
           <div style={{ display: 'flex', gap: '24px', alignItems: 'center', fontSize: '13px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Net Value</span>
+              <span style={{ fontWeight: 700, color: '#1e40af', fontSize: '14px' }}>
+                ₹{(netValue / 100000).toFixed(2)}L
+              </span>
+            </div>
+
+            <div style={{ width: '1px', height: '24px', background: '#cbd5e1' }}></div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Profit Left</span>
+              <span style={{ fontWeight: 700, color: '#059669', fontSize: '14px' }}>
+                ₹{(totalProfitLeft / 100000).toFixed(2)}L
+              </span>
+            </div>
+
+            <div style={{ width: '1px', height: '24px', background: '#cbd5e1' }}></div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
               <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Total P&L</span>
               <span style={{ fontWeight: 800, fontSize: '15px', color: totalPnL >= 0 ? 'var(--green)' : 'var(--red)' }}>
                 {totalPnL >= 0 ? '+' : ''}₹{totalPnL.toFixed(2)}
@@ -271,9 +307,9 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
                       <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 700, color: pnl > 0 ? '#059669' : pnl < 0 ? '#dc2626' : '#0f172a', textAlign: 'right', fontSize: '13px' }}>
                         {pnl > 0 ? '+' : ''}₹{pnl.toFixed(2)}
                       </td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#64748b', textAlign: 'right', fontSize: '12px' }}>
+                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#1e40af', textAlign: 'right', fontSize: '12px' }}>
                         {!isClosed ? (
-                          <span style={{ color: '#1e40af' }}>₹{parseFloat(pos.ltp).toFixed(2)}</span>
+                          <span>₹{(parseFloat(pos.ltp) * Math.abs(parseInt(pos.netqty)) * parseInt(pos.lotsize || 1)).toFixed(2)}</span>
                         ) : '—'}
                       </td>
                     </tr>
