@@ -84,8 +84,6 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
   }, [sortedPositions, optionChain, marketData]);
 
   const totalPnL = enrichedPositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
-  const netDelta = enrichedPositions.reduce((acc, pos) => acc + (pos.delta || 0), 0)
-  const netExposure = enrichedPositions.reduce((acc, pos) => acc + (pos.exposure || 0), 0)
 
   const handleLogout = async () => {
     try {
@@ -214,24 +212,6 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
           {/* Right Side: Metrics */}
           <div style={{ display: 'flex', gap: '24px', alignItems: 'center', fontSize: '13px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Net Delta</span>
-              <span style={{ fontWeight: 700, color: netDelta > 0 ? 'var(--green)' : netDelta < 0 ? 'var(--red)' : '#0f172a' }}>
-                {netDelta > 0 ? '+' : ''}{netDelta.toFixed(2)}
-              </span>
-            </div>
-            
-            <div style={{ width: '1px', height: '24px', background: '#cbd5e1' }}></div>
-            
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Exposure</span>
-              <span style={{ fontWeight: 700, color: netExposure > 0 ? 'var(--green)' : netExposure < 0 ? 'var(--red)' : '#0f172a' }}>
-                ₹{(netExposure / 100000).toFixed(2)}L
-              </span>
-            </div>
-
-            <div style={{ width: '1px', height: '24px', background: '#cbd5e1' }}></div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
               <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Total P&L</span>
               <span style={{ fontWeight: 800, fontSize: '15px', color: totalPnL >= 0 ? 'var(--green)' : 'var(--red)' }}>
                 {totalPnL >= 0 ? '+' : ''}₹{totalPnL.toFixed(2)}
@@ -253,8 +233,8 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
                   <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>Qty</th>
                   <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>Avg Price</th>
                   <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>LTP</th>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>Delta</th>
                   <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b', textAlign: 'right' }}>P&L</th>
+                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b', textAlign: 'right' }}>Profit Left</th>
                 </tr>
               </thead>
               <tbody>
@@ -288,15 +268,13 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
                       </td>
                       <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)' }}>₹{parseFloat(pos.netprice).toFixed(2)}</td>
                       <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)' }}>₹{parseFloat(pos.ltp).toFixed(2)}</td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', color: pos.delta > 0 ? '#059669' : pos.delta < 0 ? '#dc2626' : '#64748b', fontWeight: 500 }}>
-                        {!isClosed && typeof pos.delta === 'number' ? (
-                          <div style={{ background: pos.delta > 0 ? '#dcfce7' : pos.delta < 0 ? '#fee2e2' : '#f1f5f9', padding: '4px 8px', borderRadius: '4px', display: 'inline-block' }}>
-                            {pos.delta > 0 ? `+${pos.delta.toFixed(2)}` : pos.delta.toFixed(2)}
-                          </div>
-                        ) : '—'}
-                      </td>
                       <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 700, color: pnl > 0 ? '#059669' : pnl < 0 ? '#dc2626' : '#0f172a', textAlign: 'right', fontSize: '13px' }}>
                         {pnl > 0 ? '+' : ''}₹{pnl.toFixed(2)}
+                      </td>
+                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#64748b', textAlign: 'right', fontSize: '12px' }}>
+                        {!isClosed ? (
+                          <span style={{ color: '#1e40af' }}>₹{parseFloat(pos.ltp).toFixed(2)}</span>
+                        ) : '—'}
                       </td>
                     </tr>
                   )

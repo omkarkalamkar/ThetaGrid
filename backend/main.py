@@ -64,6 +64,10 @@ def load_straddle_history() -> Dict[str, List[Dict]]:
     return {"NIFTY": [], "SENSEX": []}
 
 straddle_history: Dict[str, List[Dict]] = load_straddle_history()
+
+# PCR History tracking
+pcr_history: Dict[str, List[Dict]] = {"NIFTY": [], "SENSEX": []}
+
 connected_clients: List[WebSocket] = []
 oi_snapshots: Dict[str, List[Dict]] = {"NIFTY": [], "SENSEX": []}
 
