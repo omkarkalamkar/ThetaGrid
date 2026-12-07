@@ -503,6 +503,8 @@ body::before {
   min-width: 150px;
 }
 
+.key-level-block.block-move_range { display: none; }
+
 .key-level-block:hover {
   transform: translateY(-2px);
   box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -1px rgba(0,0,0,0.06);
@@ -1088,8 +1090,13 @@ body::before {
     flex: 1 1 calc(50% - 8px);
   }
 
-  /* The range is two numbers: give it the full row so it never overflows */
+  /* Move and range share one full-width block on mobile */
+  .mobile-view .key-level-block.block-expected_move,
   .mobile-view .key-level-block.block-expected_range {
+    display: none;
+  }
+  .mobile-view .key-level-block.block-move_range {
+    display: flex;
     flex-basis: 100%;
   }
 
