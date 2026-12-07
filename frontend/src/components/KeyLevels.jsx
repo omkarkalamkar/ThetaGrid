@@ -1,7 +1,5 @@
 import { memo } from 'react'
 
-const PURPLE = '#7c3aed'
-
 const KeyLevels = memo(function KeyLevels({ niftyData, sensexData }) {
   if (!niftyData || !sensexData) {
     return (
@@ -14,7 +12,7 @@ const KeyLevels = memo(function KeyLevels({ niftyData, sensexData }) {
   }
 
   const formatValue = (data, key, type) => {
-    if (!data || (type !== 'move_range' && (data[key] === undefined || data[key] === null))) return { value: '—', className: '' }
+    if (!data || data[key] === undefined || data[key] === null) return { value: '—', className: '' }
     
     switch (type) {
       case 'strike':
@@ -46,22 +44,6 @@ const KeyLevels = memo(function KeyLevels({ niftyData, sensexData }) {
           value: data.oi_resistance?.strike?.toLocaleString('en-IN'),
           className: 'negative'
         }
-      case 'move_range': {
-        // Mobile only: expected move and range side by side in one block
-        const mv = data.expected_move
-        const rg = data.expected_range
-        if (mv == null && !rg) return { value: '—', className: '' }
-        return {
-          value: (
-            <>
-              <span style={{ color: "#d97706" }}>{mv != null ? `±${Math.round(mv).toLocaleString('en-IN')}` : '—'}</span>
-              <span style={{ color: '#cbd5e1', margin: '0 5px' }}>·</span>
-              <span style={{ color: PURPLE }}>{rg ? `${Math.round(rg[0]).toLocaleString('en-IN')}–${Math.round(rg[1]).toLocaleString('en-IN')}` : '—'}</span>
-            </>
-          ),
-          className: '',
-        }
-      }
       default:
         return { value: '—', className: '' }
     }
@@ -72,7 +54,6 @@ const KeyLevels = memo(function KeyLevels({ niftyData, sensexData }) {
     { label: 'ATM IV', key: 'atm_iv', type: 'iv' },
     { label: 'Expected Move', key: 'expected_move', type: 'expected_move' },
     { label: 'Expected Range', key: 'expected_range', type: 'expected_range' },
-    { label: 'Expected Move · Range', key: 'move_range', type: 'move_range' },
     { label: 'PCR (OI)', key: 'pcr', type: 'pcr' },
     { label: 'Max Pain', key: 'max_pain', type: 'strike' },
     { label: 'OI Support', key: 'oi_support', type: 'oi_support' },

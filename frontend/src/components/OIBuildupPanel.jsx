@@ -11,8 +11,8 @@ const KIND = {
 }
 
 const SIDE = {
-  call: { title: 'Call writers', role: 'Resistance above', accent: '#dc2626', tint: 'rgba(220,38,38,0.05)', border: 'rgba(220,38,38,0.18)' },
-  put:  { title: 'Put writers',  role: 'Support below',    accent: '#16a34a', tint: 'rgba(22,163,74,0.05)', border: 'rgba(22,163,74,0.18)' },
+  call: { title: 'Call writers', role: 'Resistance above', accent: '#dc2626', tint: '#fcfcfd', border: '#e7e9ee' },
+  put:  { title: 'Put writers',  role: 'Support below',    accent: '#16a34a', tint: '#fcfcfd', border: '#e7e9ee' },
 }
 
 const formatOI = (oi, sign = true) => {
@@ -66,7 +66,7 @@ function SideCard({ side, d }) {
   const net = d[`${side}_writing`] || 0
   const movers = d[`top_${side}_movers`] || []
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', padding: '7px 8px', borderRadius: '6px', background: s.tint, border: `1px solid ${s.border}`, minWidth: 0, minHeight: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', padding: '8px 9px', borderRadius: '8px', background: s.tint, border: `1px solid ${s.border}`, borderTop: `2px solid ${s.accent}`, minWidth: 0, minHeight: 0 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '4px' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '10px', fontWeight: 800, color: s.accent, textTransform: 'uppercase', letterSpacing: '0.5px', whiteSpace: 'nowrap' }}>{s.title}</div>

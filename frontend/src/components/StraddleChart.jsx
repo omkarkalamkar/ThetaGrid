@@ -1,4 +1,4 @@
-import { useRef, useEffect, useMemo } from 'react'
+import { useRef, useMemo } from 'react'
 import { Line } from 'react-chartjs-2'
 import {
   Chart as ChartJS,
@@ -21,7 +21,7 @@ ChartJS.register(
   Filler
 )
 
-export default function StraddleChart({ data, currentPremium, index }) {
+export default function StraddleChart({ data, index, watermark = true }) {
   const chartRef = useRef(null)
 
   const chartData = useMemo(() => {
@@ -86,7 +86,7 @@ export default function StraddleChart({ data, currentPremium, index }) {
     id: 'watermark',
     beforeDraw: (chart) => {
       const { ctx, chartArea } = chart;
-      if (!chartArea) return;
+      if (!chartArea || !watermark) return;
       ctx.save();
       ctx.font = 'bold 100px Inter, sans-serif';
       ctx.fillStyle = 'rgba(0, 0, 0, 0.03)'; // Dark watermark for light bg
@@ -95,7 +95,7 @@ export default function StraddleChart({ data, currentPremium, index }) {
       ctx.fillText(index, (chartArea.left + chartArea.right) / 2, (chartArea.top + chartArea.bottom) / 2);
       ctx.restore();
     }
-  }), [index])
+  }), [index, watermark])
 
   const latestPricePlugin = useMemo(() => ({
     id: 'latestPrice',
@@ -197,6 +197,14 @@ export default function StraddleChart({ data, currentPremium, index }) {
       duration: 300,
     },
   }), [])
+
+  if (!data || data.length === 0) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '12px', textAlign: 'center', padding: '0 12px' }}>
+        Straddle chart builds from 09:15 IST, one point per minute
+      </div>
+    )
+  }
 
   return (
     <div style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>

@@ -53,7 +53,7 @@ export function playBeep(tone) {
 export function desktopNotify(alert) {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return
-    new Notification(`ThetaGrid: ${alert.title}`, { body: alert.message, tag: alert.key, icon: '/favicon.svg' })
+    new Notification(`ThetaGrid: ${alert.title}`, { body: alert.message, tag: alert.key, icon: '/icon-192.png' })
   } catch { /* mobile browsers need a service worker for this; the toast still shows */ }
 }
 

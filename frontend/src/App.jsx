@@ -10,25 +10,22 @@ import PCRChart, { PCRHeader } from './components/PCRChart'
 import OIBuildupPanel from './components/OIBuildupPanel'
 import BrokerLoginModal from './components/BrokerLoginModal'
 import { API_URL, WS_URL } from './api'
+import SessionTag from './components/SessionTag'
+import MobileDashboard from './components/MobileDashboard'
 import { createAlertState, evaluateAlerts } from './alerts'
 import { AlertToasts, loadPrefs, savePrefs, loadLog, saveLog, playBeep, desktopNotify } from './components/Alerts'
-
-// Small pill shown on a chart that is displaying the previous session's data
-function SessionTag({ date }) {
-  if (!date) return null
-  const label = new Date(`${date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-  return (
-    <span title="Market closed: showing the last trading session" style={{
-      fontSize: '9px', fontWeight: 700, color: '#64748b', background: '#f1f5f9',
-      border: '1px solid #e2e8f0', borderRadius: '999px', padding: '1px 7px', marginLeft: '6px',
-      textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap',
-    }}>Last session · {label}</span>
-  )
-}
 
 // Straddle chart window (IST, from the backend timestamp) — matches the backend's history window
 const CHART_START = '09:15'
 const CHART_END = '15:40'
+
+const MOBILE_NAV = [
+  { id: 'm-home', label: 'Home', icon: <><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" /></> },
+  { id: 'm-levels', label: 'Levels', icon: <><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></> },
+  { id: 'm-charts', label: 'Charts', icon: <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /> },
+  { id: 'm-buildup', label: 'Buildup', icon: <><line x1="12" y1="20" x2="12" y2="10" /><line x1="18" y1="20" x2="18" y2="4" /><line x1="6" y1="20" x2="6" y2="16" /></> },
+  { id: 'm-chain', label: 'Heatmap', icon: <><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></> },
+]
 
 function App() {
   const [marketData, setMarketData] = useState(null)
@@ -41,7 +38,15 @@ function App() {
   const [isConfigured, setIsConfigured] = useState(false)
   const [adminRequired, setAdminRequired] = useState(false)
   const [showLoginModal, setShowLoginModal] = useState(false)
-  const [mobileView, setMobileView] = useState('home') // home, levels, straddle, chain, buildup
+  const [mobileView, setMobileView] = useState('m-home') // section in view on mobile
+  const mobileScrollRef = useRef(null)
+  const jumpTo = useCallback((id) => {
+    const root = mobileScrollRef.current
+    const el = document.getElementById(id)
+    if (!root || !el) return
+    setMobileView(id)
+    root.scrollTo({ top: id === 'm-home' ? 0 : el.offsetTop - 6, behavior: 'smooth' })
+  }, [])
   const wsRef = useRef(null)
   const reconnectTimer = useRef(null)
   // Per chart/index: undefined = not loaded, 'YYYY-MM-DD' = showing that past session, null = today
@@ -443,202 +448,40 @@ function App() {
           </div>
         </div>
 
-        {/* Mobile View - Only visible on mobile */}
-        <div className="mobile-view">
-          
-          {/* Home Page */}
-          {mobileView === 'home' && (
-            <div className="mobile-page">
-              {/* Spot Cards - Compact 2x2 grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', marginBottom: '6px' }}>
-                <SpotCard label="NIFTY 50" value={marketData?.nifty?.spot} change={marketData?.nifty?.change} pointsChange={marketData?.nifty?.points_change} delay={1} />
-                <SpotCard label="SENSEX" value={marketData?.sensex?.spot} change={marketData?.sensex?.change} pointsChange={marketData?.sensex?.points_change} delay={2} />
-                <SpotCard label="INDIA VIX" value={marketData?.vix?.value} change={marketData?.vix?.change} pointsChange={marketData?.vix?.points_change} suffix="" delay={3} />
-                <SpotCard label={marketData?.gift_nifty?.stale ? "GIFT NIFTY (stale)" : "GIFT NIFTY"} value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} pointsChange={marketData?.gift_nifty?.points_change} delay={4} />
-              </div>
-
-              {/* Positions - Visible without scrolling */}
-              <Positions 
-                isConfigured={isConfigured} 
-                onLoginClick={() => setShowLoginModal(true)} 
-                onLoggedOut={refreshStatus}
-                adminRequired={adminRequired}
-              />
-            </div>
-          )}
-
-          {/* Levels Page */}
-          {mobileView === 'levels' && (
-            <div className="mobile-page">
-              {/* Key Levels */}
-              <div className="card" style={{ padding: '10px', marginBottom: '12px' }}>
-                <KeyLevels niftyData={marketData?.nifty} sensexData={marketData?.sensex} />
-              </div>
-
-              {/* PCR */}
-              <div className="card" style={{ padding: '10px', height: '320px', display: 'flex', flexDirection: 'column' }}>
-                <div className="card-header" style={{ marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
-                  <span className="card-title">{sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX ? 'PCR (OI)' : 'PCR (OI) — Today'}<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></span>
-                  <PCRHeader history={pcrHistory} marketData={marketData} />
-                </div>
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  <PCRChart history={pcrHistory} />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Straddle Page */}
-          {mobileView === 'straddle' && (
-            <div className="mobile-page">
-              {/* Index Switcher */}
-              <div className="tab-switcher" style={{ marginBottom: '12px', justifyContent: 'center' }}>
-                <button className={`tab-btn ${selectedIndex === 'NIFTY' ? 'active' : ''}`} onClick={() => setSelectedIndex('NIFTY')}>NIFTY</button>
-                <button className={`tab-btn ${selectedIndex === 'SENSEX' ? 'active' : ''}`} onClick={() => setSelectedIndex('SENSEX')}>SENSEX</button>
-              </div>
-
-              {/* NIFTY Straddle */}
-              <div className="card" style={{ marginBottom: '12px', padding: '10px', minHeight: '300px', display: 'flex', flexDirection: 'column' }}>
-                <div className="card-header" style={{ marginBottom: '8px' }}>
-                  <span className="card-title">NIFTY Straddle Premium<SessionTag date={sessionInfo.straddle.NIFTY} /></span>
-                  <span style={{ fontSize: '14px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#2563eb' }}>
-                    {marketData?.nifty?.straddle_premium ? Math.round(marketData.nifty.straddle_premium) : '—'}
-                  </span>
-                </div>
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  <StraddleChart
-                    data={straddleHistory['NIFTY']}
-                    currentPremium={marketData?.nifty?.straddle_premium}
-                    index="NIFTY"
-                  />
-                </div>
-              </div>
-
-              {/* SENSEX Straddle */}
-              <div className="card" style={{ padding: '10px', minHeight: '300px', display: 'flex', flexDirection: 'column' }}>
-                <div className="card-header" style={{ marginBottom: '8px' }}>
-                  <span className="card-title">SENSEX Straddle Premium<SessionTag date={sessionInfo.straddle.SENSEX} /></span>
-                  <span style={{ fontSize: '14px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#2563eb' }}>
-                    {marketData?.sensex?.straddle_premium ? Math.round(marketData.sensex.straddle_premium) : '—'}
-                  </span>
-                </div>
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  <StraddleChart
-                    data={straddleHistory['SENSEX']}
-                    currentPremium={marketData?.sensex?.straddle_premium}
-                    index="SENSEX"
-                  />
-                </div>
-              </div>
-
-            </div>
-          )}
-
-          {/* Chain (Heatmap) Page */}
-          {mobileView === 'chain' && (
-            <div className="mobile-page">
-              {/* Index Switcher */}
-              <div className="tab-switcher" style={{ marginBottom: '12px', justifyContent: 'center' }}>
-                <button className={`tab-btn ${selectedIndex === 'NIFTY' ? 'active' : ''}`} onClick={() => setSelectedIndex('NIFTY')}>NIFTY</button>
-                <button className={`tab-btn ${selectedIndex === 'SENSEX' ? 'active' : ''}`} onClick={() => setSelectedIndex('SENSEX')}>SENSEX</button>
-              </div>
-
-              {/* OI Heatmap */}
-              <div className="card" style={{ padding: '10px', minHeight: '400px', display: 'flex', flexDirection: 'column' }}>
-                <div className="card-header" style={{ marginBottom: '8px' }}>
-                  <span className="card-title">OI Heatmap</span>
-                </div>
-                <div style={{ flex: 1, overflow: 'auto' }}>
-                  <OIHeatmap
-                    chain={optionChain[selectedIndex]}
-                    atmStrike={idxData?.atm_strike}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Buildup Page */}
-          {mobileView === 'buildup' && (
-            <div className="mobile-page">
-              {/* Index Switcher */}
-              <div className="tab-switcher" style={{ marginBottom: '12px', justifyContent: 'center' }}>
-                <button className={`tab-btn ${selectedIndex === 'NIFTY' ? 'active' : ''}`} onClick={() => setSelectedIndex('NIFTY')}>NIFTY</button>
-                <button className={`tab-btn ${selectedIndex === 'SENSEX' ? 'active' : ''}`} onClick={() => setSelectedIndex('SENSEX')}>SENSEX</button>
-              </div>
-
-              {/* OI Buildup */}
-              <div className="card" style={{ padding: '10px', minHeight: '500px', display: 'flex', flexDirection: 'column' }}>
-                <div className="card-header" style={{ marginBottom: '8px' }}>
-                  <span className="card-title">OI Buildup</span>
-                </div>
-                <div style={{ flex: 1, overflow: 'auto' }}>
-                  <OIBuildupPanel index={selectedIndex} />
-                </div>
-              </div>
-            </div>
-          )}
-
+        {/* Mobile: one scrolling page; the bottom nav jumps between sections */}
+        <div className="mobile-view" ref={mobileScrollRef}>
+          <MobileDashboard
+            marketData={marketData}
+            straddleHistory={straddleHistory}
+            pcrHistory={pcrHistory}
+            optionChain={optionChain}
+            selectedIndex={selectedIndex}
+            onSelectIndex={setSelectedIndex}
+            sessionInfo={sessionInfo}
+            positionsProps={{
+              isConfigured,
+              onLoginClick: () => setShowLoginModal(true),
+              onLoggedOut: refreshStatus,
+              adminRequired,
+            }}
+            onActiveSection={setMobileView}
+            scrollRootRef={mobileScrollRef}
+          />
         </div>
 
-        {/* Mobile Bottom Navigation */}
         <nav className="mobile-nav">
-          <button 
-            className={`mobile-nav-btn ${mobileView === 'home' ? 'active' : ''}`}
-            onClick={() => setMobileView('home')}
-          >
-            <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
-              <polyline points="9 22 9 12 15 12 15 22"/>
-            </svg>
-            <span className="mobile-nav-label">Home</span>
-          </button>
-          <button 
-            className={`mobile-nav-btn ${mobileView === 'levels' ? 'active' : ''}`}
-            onClick={() => setMobileView('levels')}
-          >
-            <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="3" y1="6" x2="21" y2="6"/>
-              <line x1="3" y1="12" x2="21" y2="12"/>
-              <line x1="3" y1="18" x2="21" y2="18"/>
-              <circle cx="6" cy="6" r="1.5" fill="currentColor"/>
-              <circle cx="6" cy="12" r="1.5" fill="currentColor"/>
-              <circle cx="6" cy="18" r="1.5" fill="currentColor"/>
-            </svg>
-            <span className="mobile-nav-label">Levels</span>
-          </button>
-          <button 
-            className={`mobile-nav-btn ${mobileView === 'straddle' ? 'active' : ''}`}
-            onClick={() => setMobileView('straddle')}
-          >
-            <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
-            </svg>
-            <span className="mobile-nav-label">Straddle</span>
-          </button>
-          <button 
-            className={`mobile-nav-btn ${mobileView === 'chain' ? 'active' : ''}`}
-            onClick={() => setMobileView('chain')}
-          >
-            <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="7" height="7"/>
-              <rect x="14" y="3" width="7" height="7"/>
-              <rect x="14" y="14" width="7" height="7"/>
-              <rect x="3" y="14" width="7" height="7"/>
-            </svg>
-            <span className="mobile-nav-label">Chain</span>
-          </button>
-          <button 
-            className={`mobile-nav-btn ${mobileView === 'buildup' ? 'active' : ''}`}
-            onClick={() => setMobileView('buildup')}
-          >
-            <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="12" y1="20" x2="12" y2="10"/>
-              <line x1="18" y1="20" x2="18" y2="4"/>
-              <line x1="6" y1="20" x2="6" y2="16"/>
-            </svg>
-            <span className="mobile-nav-label">Buildup</span>
-          </button>
+          {MOBILE_NAV.map(item => (
+            <button
+              key={item.id}
+              className={`mobile-nav-btn ${mobileView === item.id ? 'active' : ''}`}
+              onClick={() => jumpTo(item.id)}
+            >
+              <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                {item.icon}
+              </svg>
+              <span className="mobile-nav-label">{item.label}</span>
+            </button>
+          ))}
         </nav>
 
       </main>
