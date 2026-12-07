@@ -27,6 +27,8 @@ from config import (
 )
 from calculations import classify_oi_buildup
 import events
+import ai_review
+import doctor
 import insights
 import trade
 from persistence import load_persistence, update_persistence
@@ -1042,6 +1044,7 @@ class TradeLeg(BaseModel):
     token: str
     action: str
     lots: int
+    closing: bool = False  # reduces an existing position (adjustments from the doctor)
 
 
 class TradeRequest(BaseModel):
@@ -1049,6 +1052,7 @@ class TradeRequest(BaseModel):
     product: str = "NRML"
     legs: List[TradeLeg]
     client_ref: Optional[str] = None
+    adjust: bool = False  # doctor adjustment: re-check the legs against fresh positions first
 
 
 _funds_cache: Dict[str, Any] = {"at": 0.0, "data": None}
@@ -1072,8 +1076,13 @@ def _market_open_for_orders(now: datetime) -> bool:
     return in_market_hours(now) and not _india_holiday_today(now)
 
 
+def _index_options(index: str) -> List[Dict]:
+    return smart_client.nifty_options if index == "NIFTY" else smart_client.sensex_options
+
+
 def _resolve_legs(index: str, req: TradeRequest) -> List[Dict[str, Any]]:
-    instruments = trade.instrument_map(smart_client.get_nearest_expiry_options(index))
+    # Any live expiry of the index: the doctor may close a position in a later expiry
+    instruments = trade.instrument_map(_index_options(index))
     try:
         return trade.validate_legs([l.dict() for l in req.legs], instruments)
     except ValueError as e:
@@ -1334,6 +1343,15 @@ async def trade_execute(req: TradeRequest, _: bool = Depends(require_admin)):
     ref = (req.client_ref or "")[:64]
     if ref and ref in _recent_trades:
         return _recent_trades[ref]
+    if req.adjust:
+        _reset_positions_cache()
+        fresh = await get_positions(True)
+        if fresh.get("status") != "success":
+            raise HTTPException(status_code=502, detail="Could not re-read positions. Try again.")
+        problem = doctor.check_against_positions(
+            [dict(l.dict()) for l in req.legs], fresh["data"], {l["token"]: l["lot_size"] for l in legs})
+        if problem:
+            raise HTTPException(status_code=409, detail=problem)
     if _trade_lock.locked():
         raise HTTPException(status_code=409, detail="Another order is being placed")
     async with _trade_lock:
@@ -1348,6 +1366,126 @@ async def trade_execute(req: TradeRequest, _: bool = Depends(require_admin)):
             _recent_trades.clear()
         _recent_trades[ref] = result
     return result
+
+
+# ---------- Position doctor + AI review ----------
+def _market_read(index: str, now: datetime) -> Dict[str, Any]:
+    """What the doctor and the AI need about one index."""
+    snap, options, chain, lot = _trade_context(index)
+    spot = snap.get("spot") or 0
+    walls = {t: insights.oi_wall(chain, t, spot) for t in ("PE", "CE")} if spot else {}
+    upcoming = events.upcoming_events(3)["events"]
+    return {
+        "spot": spot,
+        "change_pct": snap.get("change"),
+        "iv": (snap.get("atm_iv") or 0) / 100.0 or DEFAULT_IV,
+        "atm_iv_pct": snap.get("atm_iv"),
+        "expected_move": snap.get("expected_move"),
+        "pcr": snap.get("pcr"),
+        "pcr_change_30m": insights.pcr_change(pcr_history.get(index, [])),
+        "bands": (trade.PCR_BEARISH, trade.PCR_BULLISH),
+        "walls": walls,
+        "vol": insights.straddle_state(straddle_history.get(index, [])),
+        "closing": closing_tracker.latest(index, now),
+        "overnight": insights.overnight_risks(now, upcoming),
+        "nearest": smart_client.get_expiry_date(index),
+        "chain": chain,
+        "events": upcoming,
+    }
+
+
+async def _doctor_report() -> Dict[str, Any]:
+    pos = await get_positions(True)
+    if pos.get("status") != "success":
+        raise HTTPException(status_code=409, detail=pos.get("message") or "Positions unavailable")
+    now = now_ist()
+    instruments = trade.instrument_map(smart_client.nifty_options + smart_client.sensex_options)
+    legs = doctor.parse_legs(pos["data"], instruments, live_engine.live_prices)
+    sides = doctor.group_sides(legs)
+    reads = {i: _market_read(i, now) for i in {s["index"] for s in sides}}
+    reports = [doctor.diagnose(s, reads[s["index"]], now) for s in sides]
+    return {"sides": reports, "summary": doctor.summary(reports), "reads": reads, "now": now}
+
+
+ai_budget = ai_review.DailyBudget("ai_usage.json")
+_ai_job: Dict[str, Any] = {"status": "idle", "result": None, "meta": None, "error": None, "at": None}
+
+
+def _ai_snapshot(report: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact JSON for the AI: no tokens or option chains, just what a trader would look at."""
+    sides = []
+    for r in report["sides"]:
+        sides.append({
+            "id": r["id"], "index": r["index"], "expiry": r["expiry"], "type": r["type"], "product": r["product"],
+            "doctor_status": r["status"], "doctor_checks": [c["text"] for c in r["checks"]], "metrics": r["metrics"],
+            "legs": [{"strike": l["strike"], "side": l["side"], "lots": l["lots"], "lot_size": l["lot_size"],
+                      "entry": l["avg"], "ltp": l["ltp"], "delta": l.get("delta")} for l in r["legs"]],
+            "doctor_actions": [{"label": a["label"], "note": a["note"], "net_inr": a.get("net")} for a in r["actions"]],
+        })
+    markets = {}
+    for i, m in report["reads"].items():
+        markets[i] = {k: m.get(k) for k in ("spot", "change_pct", "atm_iv_pct", "expected_move", "pcr",
+                                            "pcr_change_30m", "walls", "vol", "closing", "overnight")}
+        markets[i]["nearest_expiry"] = m["nearest"].isoformat() if m.get("nearest") else None
+    first = next(iter(report["reads"].values()), {})
+    return {
+        "now_ist": report["now"].strftime("%a %d %b %Y %H:%M"),
+        "market_open": _market_open_for_orders(report["now"]),
+        "india_vix": market_state.get("vix", {}).get("value"),
+        "gift_nifty": market_state.get("gift_nifty", {}).get("value"),
+        "pcr_bands": {"bearish_below": trade.PCR_BEARISH, "bullish_above": trade.PCR_BULLISH},
+        "events_next_3_days": [{k: e.get(k) for k in ("date", "time", "country", "title", "impact")} for e in first.get("events", [])],
+        "markets": markets,
+        "sides": sides,
+    }
+
+
+async def _run_ai_job(snapshot: Dict[str, Any]):
+    day = today_str()
+    try:
+        result, meta = await asyncio.get_event_loop().run_in_executor(None, ai_review.review, snapshot)
+        ai_budget.add(day, meta.get("cost_inr", 0))
+        _ai_job.update(status="done", result=result, meta=meta, error=None, at=now_ist().isoformat())
+        logger.info(f"AI review done in {meta['seconds']}s, ~₹{meta['cost_inr']}")
+    except Exception as e:
+        logger.warning(f"AI review failed: {e}")
+        _ai_job.update(status="error", error=str(e)[:300], at=now_ist().isoformat())
+
+
+def _ai_state() -> Dict[str, Any]:
+    return {"configured": ai_review.configured(), "model": ai_review.MODEL,
+            "budget": ai_budget.state(today_str()), **_ai_job}
+
+
+@app.get("/api/doctor")
+async def get_doctor(_: bool = Depends(require_admin)):
+    """Per side of the live positions: hold / watch / act / book, the reasons and ready adjustments."""
+    report = await _doctor_report()
+    return {"sides": report["sides"], "summary": report["summary"],
+            "market_open": _market_open_for_orders(report["now"]), "ai": _ai_state(),
+            "timestamp": report["now"].isoformat()}
+
+
+@app.get("/api/doctor/ai")
+async def get_ai_review(_: bool = Depends(require_admin)):
+    return _ai_state()
+
+
+@app.post("/api/doctor/ai")
+async def start_ai_review(_: bool = Depends(require_admin)):
+    """Start an AI review in the background (it can take a minute); poll GET for the result."""
+    if not ai_review.configured():
+        raise HTTPException(status_code=409, detail="AI is off: add ANTHROPIC_API_KEY to the server .env")
+    if _ai_job["status"] == "running":
+        return _ai_state()
+    if not ai_budget.allowed(today_str()):
+        raise HTTPException(status_code=429, detail=f"Daily AI limit reached ({ai_budget.limit} reviews)")
+    report = await _doctor_report()
+    if not report["sides"]:
+        raise HTTPException(status_code=409, detail="No open positions to review")
+    _ai_job.update(status="running", error=None, started=now_ist().isoformat())
+    asyncio.ensure_future(_run_ai_job(_ai_snapshot(report)))
+    return _ai_state()
 
 
 # ---------- WebSocket ----------

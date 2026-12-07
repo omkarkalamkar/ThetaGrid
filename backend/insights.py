@@ -65,10 +65,14 @@ def straddle_state(hist: List[Dict[str, Any]], minutes: int = 15) -> Optional[Di
 
 
 # ---------- OI walls ----------
-def oi_wall(chain: List[Dict[str, Any]], opt_type: str, spot: float) -> Optional[Dict[str, Any]]:
-    """Highest OI strike on the writer's side: puts at or below spot, calls at or above."""
+WALL_RANGE = 0.03  # far round strikes collect OI too; only walls within ±3% of spot matter this week
+
+
+def oi_wall(chain: List[Dict[str, Any]], opt_type: str, spot: float, within: float = WALL_RANGE) -> Optional[Dict[str, Any]]:
+    """Highest OI strike on the writer's side near spot: puts at or below spot, calls at or above."""
     side = "put" if opt_type == "PE" else "call"
-    rows = [r for r in chain if (r["strike"] <= spot if opt_type == "PE" else r["strike"] >= spot) and r.get(f"{side}_oi")]
+    rows = [r for r in chain if (r["strike"] <= spot if opt_type == "PE" else r["strike"] >= spot)
+            and abs(r["strike"] - spot) <= spot * within and r.get(f"{side}_oi")]
     if not rows:
         return None
     top = max(rows, key=lambda r: r[f"{side}_oi"])
@@ -284,11 +288,15 @@ def conviction(pcr: Optional[float], pcr_delta: Optional[float], bull_share: Opt
     agree = direction == pcr_bias
 
     reasons = []
+    if len(signals) < 3 and conv >= 35:
+        conv = min(conv, 59)  # two signals are not enough for a strong call
     if agree and conv >= 60:
         level, step, setup = "strong", 0, "closer"
         reasons.append("signals line up strongly")
     elif agree and (conv >= 35 or direction == "neutral"):
         level, step, setup = "medium", 0, "smart"
+        if len(signals) < 3:
+            reasons.append(f"only {len(signals)} signal{'s' if len(signals) != 1 else ''} live yet")
     elif agree:
         level, step, setup = "weak", 1, "smart"
         reasons.append("signals are weak")

@@ -58,3 +58,4 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 !backend/events_manual.json
+backend/ai_usage.json

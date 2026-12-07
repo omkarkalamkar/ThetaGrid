@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { adminFetch, AuthError, getAdminToken, clearAdminToken } from '../api'
 import AdminTokenForm from './AdminTokenForm'
 import Flash from './Flash'
+import PositionDoctor from './PositionDoctor'
 
 // Angel One returns `netqty` in units (e.g. -75 for one short NIFTY lot),
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
@@ -254,6 +255,8 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
         <div title="Premium still in short legs at LTP: the most you can still make on them"><span>Left</span><b>{formatINR(sellerStats.left)}</b></div>
         <div title="Current value of long (hedge) legs"><span>Hedges</span><b>{formatINR(sellerStats.hedgeValue)}</b></div>
       </div>
+
+      <PositionDoctor openCount={open.length} />
 
       <div className="pos-list">
         {open.length === 0 && <div className="pos-empty">No open positions</div>}
