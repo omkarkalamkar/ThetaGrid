@@ -103,43 +103,53 @@ global_chains: Dict[str, List[Dict]] = {"NIFTY": [], "SENSEX": []}
 connected_clients: List[WebSocket] = []
 
 
-def load_straddle_history() -> Dict[str, Any]:
-    empty = {"date": today_str(), "NIFTY": [], "SENSEX": []}
-    if not os.path.exists(STRADDLE_FILE):
-        return empty
-    try:
-        with open(STRADDLE_FILE, "r") as f:
-            data = json.load(f)
-        file_date = data.get("date")
-        if not file_date:  # old format: fall back to file mtime, in IST
-            file_date = datetime.fromtimestamp(os.path.getmtime(STRADDLE_FILE), IST).strftime("%Y-%m-%d")
-        if file_date != today_str():
-            return empty
-        return {"date": file_date, "NIFTY": data.get("NIFTY", []), "SENSEX": data.get("SENSEX", [])}
-    except Exception as e:
-        logger.error(f"Error loading straddle history: {e}")
-        return empty
+# Day histories (straddle, PCR): {"date", "NIFTY", "SENSEX", "prev"}.
+# "prev" keeps the last session that had data, so the charts can show it while
+# the market is closed (overnight, weekends, holidays) until today's first point.
+def roll_day(hist: Dict[str, Any]):
+    if hist.get("date") == today_str():
+        return
+    if hist.get("NIFTY") or hist.get("SENSEX"):
+        hist["prev"] = {"date": hist.get("date"), "NIFTY": hist.get("NIFTY", []), "SENSEX": hist.get("SENSEX", [])}
+    hist.update(date=today_str(), NIFTY=[], SENSEX=[])
 
 
-straddle_history = load_straddle_history()
+def load_day_history(path: str) -> Dict[str, Any]:
+    hist: Dict[str, Any] = {"date": today_str(), "NIFTY": [], "SENSEX": [], "prev": None}
+    if os.path.exists(path):
+        try:
+            with open(path, "r") as f:
+                data = json.load(f)
+            file_date = data.get("date")
+            if not file_date:  # old format: fall back to file mtime, in IST
+                file_date = datetime.fromtimestamp(os.path.getmtime(path), IST).strftime("%Y-%m-%d")
+            hist = {
+                "date": file_date,
+                "NIFTY": data.get("NIFTY", []),
+                "SENSEX": data.get("SENSEX", []),
+                "prev": data.get("prev"),
+            }
+        except Exception as e:
+            logger.error(f"Error loading {path}: {e}")
+    roll_day(hist)
+    return hist
 
 
-def load_pcr_history() -> Dict[str, Any]:
-    empty = {"date": today_str(), "NIFTY": [], "SENSEX": []}
-    if not os.path.exists(PCR_FILE):
-        return empty
-    try:
-        with open(PCR_FILE, "r") as f:
-            data = json.load(f)
-        if data.get("date") != today_str():
-            return empty
-        return {"date": data["date"], "NIFTY": data.get("NIFTY", []), "SENSEX": data.get("SENSEX", [])}
-    except Exception as e:
-        logger.error(f"Error loading PCR history: {e}")
-        return empty
+def day_history_response(hist: Dict[str, Any], index: str, keep=lambda p: True) -> Dict[str, Any]:
+    """Today's points, or the last session's when today has none yet."""
+    roll_day(hist)
+    today = [p for p in hist.get(index, []) if keep(p)]
+    if today:
+        return {"index": index, "history": today, "session_date": hist["date"], "is_last_session": False}
+    prev = hist.get("prev") or {}
+    prev_points = [p for p in prev.get(index, []) if keep(p)]
+    if prev_points:
+        return {"index": index, "history": prev_points, "session_date": prev.get("date"), "is_last_session": True}
+    return {"index": index, "history": [], "session_date": hist["date"], "is_last_session": False}
 
 
-pcr_history = load_pcr_history()
+straddle_history = load_day_history(STRADDLE_FILE)
+pcr_history = load_day_history(PCR_FILE)
 
 
 # OI baseline: {token: {"oi": int, "ltp": float}} — first value seen for each
@@ -542,8 +552,7 @@ def offline_snapshot() -> Dict[str, Any]:
 
 def record_pcr_history(data: Dict[str, Any], now: datetime):
     """One PCR point per minute during market hours, only once most expiry tokens have ticked."""
-    if pcr_history.get("date") != today_str():
-        pcr_history.update(date=today_str(), NIFTY=[], SENSEX=[])
+    roll_day(pcr_history)
     if not in_history_window(now):
         return
     minute = now.strftime("%H:%M")
@@ -564,8 +573,7 @@ def record_pcr_history(data: Dict[str, Any], now: datetime):
 
 
 def record_straddle_history(data: Dict[str, Any], now: datetime):
-    if straddle_history.get("date") != today_str():
-        straddle_history.update(date=today_str(), NIFTY=[], SENSEX=[])
+    roll_day(straddle_history)
 
     for index, cfg in INDEX_CONFIG.items():
         snap = data.get(index.lower(), {})
@@ -852,17 +860,14 @@ async def get_buildup_summary(index: str = "NIFTY"):
 @app.get("/api/pcr-history/{index}")
 async def get_pcr_history(index: str = "NIFTY"):
     """Today's PCR (all strikes, nearest expiry), one point per minute."""
-    index = _check_index(index)
-    hist = pcr_history.get(index, []) if pcr_history.get("date") == today_str() else []
-    return {"index": index, "history": hist}
+    return day_history_response(pcr_history, _check_index(index))
 
 
 @app.get("/api/straddle-history/{index}")
 async def get_straddle_history(index: str = "NIFTY"):
     index = _check_index(index)
     max_sane = INDEX_CONFIG[index]["max_sane"]
-    hist = straddle_history.get(index, []) if straddle_history.get("date") == today_str() else []
-    return {"index": index, "history": [p for p in hist if 0 < p.get("premium", 0) <= max_sane]}
+    return day_history_response(straddle_history, index, lambda p: 0 < p.get("premium", 0) <= max_sane)
 
 
 _positions_cache: Optional[list] = None

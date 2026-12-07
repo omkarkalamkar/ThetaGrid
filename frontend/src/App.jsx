@@ -11,6 +11,19 @@ import OIBuildupPanel from './components/OIBuildupPanel'
 import BrokerLoginModal from './components/BrokerLoginModal'
 import { API_URL, WS_URL } from './api'
 
+// Small pill shown on a chart that is displaying the previous session's data
+function SessionTag({ date }) {
+  if (!date) return null
+  const label = new Date(`${date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  return (
+    <span title="Market closed: showing the last trading session" style={{
+      fontSize: '9px', fontWeight: 700, color: '#64748b', background: '#f1f5f9',
+      border: '1px solid #e2e8f0', borderRadius: '999px', padding: '1px 7px', marginLeft: '6px',
+      textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap',
+    }}>Last session · {label}</span>
+  )
+}
+
 // Straddle chart window (IST, from the backend timestamp) — matches the backend's history window
 const CHART_START = '09:15'
 const CHART_END = '15:40'
@@ -29,6 +42,13 @@ function App() {
   const [mobileView, setMobileView] = useState('home') // home, levels, straddle, chain, buildup
   const wsRef = useRef(null)
   const reconnectTimer = useRef(null)
+  // Per chart/index: undefined = not loaded, 'YYYY-MM-DD' = showing that past session, null = today
+  const sessionRef = useRef({ straddle: {}, pcr: {} })
+  const [sessionInfo, setSessionInfo] = useState({ straddle: {}, pcr: {} })
+  const syncSessionInfo = useCallback(() => {
+    const s = sessionRef.current
+    setSessionInfo({ straddle: { ...s.straddle }, pcr: { ...s.pcr } })
+  }, [])
 
   const refreshStatus = useCallback(() => {
     fetch(`${API_URL}/status`)
@@ -54,6 +74,28 @@ function App() {
         const data = JSON.parse(event.data)
         setMarketData(data)
         setIsDemo(data.demo_mode || false)
+
+        // First live point of today replaces a chart that was showing the last session
+        const nowHM = data.timestamp.substring(0, 5)
+        if (nowHM >= CHART_START && nowHM < CHART_END) {
+          const s = sessionRef.current
+          let changed = false
+          for (const idx of ['NIFTY', 'SENSEX']) {
+            const snap = data[idx.toLowerCase()]
+            if (!snap) continue
+            if (s.straddle[idx] && snap._live_premium) {
+              s.straddle[idx] = null
+              setStraddleHistory(prev => ({ ...prev, [idx]: [] }))
+              changed = true
+            }
+            if (s.pcr[idx] && snap.pcr != null && (snap.pcr_coverage ?? 0) >= 0.9) {
+              s.pcr[idx] = null
+              setPcrHistory(prev => ({ ...prev, [idx]: [] }))
+              changed = true
+            }
+          }
+          if (changed) syncSessionInfo()
+        }
 
         // Append straddle history (1 point per minute, live updating last point)
         setStraddleHistory(prev => {
@@ -140,7 +182,7 @@ function App() {
     }
 
     wsRef.current = ws
-  }, [])
+  }, [syncSessionInfo])
 
   // Fetch option chain data
   const fetchOptionChain = useCallback(async (index) => {
@@ -160,12 +202,16 @@ function App() {
       const resp = await fetch(`${API_URL}/pcr-history/${index}`)
       const data = await resp.json()
       if (data.history) {
+        // Already on today's live data: don't fall back to the last session
+        if (data.is_last_session && sessionRef.current.pcr[index] === null) return
+        sessionRef.current.pcr[index] = data.is_last_session ? data.session_date : null
+        syncSessionInfo()
         setPcrHistory(prev => ({ ...prev, [index]: data.history }))
       }
     } catch (e) {
       console.error('[ThetaGrid] PCR history fetch error:', e)
     }
-  }, [])
+  }, [syncSessionInfo])
 
   // Fetch straddle history
   const fetchStraddleHistory = useCallback(async (index) => {
@@ -173,12 +219,15 @@ function App() {
       const resp = await fetch(`${API_URL}/straddle-history/${index}`)
       const data = await resp.json()
       if (data.history) {
+        if (data.is_last_session && sessionRef.current.straddle[index] === null) return
+        sessionRef.current.straddle[index] = data.is_last_session ? data.session_date : null
+        syncSessionInfo()
         setStraddleHistory(prev => ({ ...prev, [index]: data.history }))
       }
     } catch (e) {
       console.error('[ThetaGrid] Straddle history fetch error:', e)
     }
-  }, [])
+  }, [syncSessionInfo])
 
   useEffect(() => {
     connectWebSocket()
@@ -252,7 +301,7 @@ function App() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minHeight: 0 }}>
               <div className="card fade-in" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                 <div className="card-header" style={{ marginBottom: '2px', flexShrink: 0 }}>
-                  <span className="card-title">NIFTY Straddle Premium</span>
+                  <span className="card-title">NIFTY Straddle Premium<SessionTag date={sessionInfo.straddle.NIFTY} /></span>
                   <span style={{ fontSize: '13px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#2563eb' }}>
                     {marketData?.nifty?.straddle_premium ? Math.round(marketData.nifty.straddle_premium) : '—'}
                   </span>
@@ -268,7 +317,7 @@ function App() {
 
               <div className="card fade-in" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                 <div className="card-header" style={{ marginBottom: '2px', flexShrink: 0 }}>
-                  <span className="card-title">SENSEX Straddle Premium</span>
+                  <span className="card-title">SENSEX Straddle Premium<SessionTag date={sessionInfo.straddle.SENSEX} /></span>
                   <span style={{ fontSize: '13px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#2563eb' }}>
                     {marketData?.sensex?.straddle_premium ? Math.round(marketData.sensex.straddle_premium) : '—'}
                   </span>
@@ -284,7 +333,7 @@ function App() {
 
               <div className="card fade-in" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                 <div className="card-header" style={{ marginBottom: '2px', flexShrink: 0 }}>
-                  <span className="card-title">PCR (OI) — Today</span>
+                  <span className="card-title">{sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX ? 'PCR (OI)' : 'PCR (OI) — Today'}<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></span>
                   <PCRHeader history={pcrHistory} marketData={marketData} />
                 </div>
                 <div style={{ flex: 1, minHeight: 0 }}>
@@ -388,7 +437,7 @@ function App() {
               {/* NIFTY Straddle */}
               <div className="card" style={{ marginBottom: '12px', padding: '10px', minHeight: '300px', display: 'flex', flexDirection: 'column' }}>
                 <div className="card-header" style={{ marginBottom: '8px' }}>
-                  <span className="card-title">NIFTY Straddle Premium</span>
+                  <span className="card-title">NIFTY Straddle Premium<SessionTag date={sessionInfo.straddle.NIFTY} /></span>
                   <span style={{ fontSize: '14px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#2563eb' }}>
                     {marketData?.nifty?.straddle_premium ? Math.round(marketData.nifty.straddle_premium) : '—'}
                   </span>
@@ -405,7 +454,7 @@ function App() {
               {/* SENSEX Straddle */}
               <div className="card" style={{ padding: '10px', minHeight: '300px', display: 'flex', flexDirection: 'column' }}>
                 <div className="card-header" style={{ marginBottom: '8px' }}>
-                  <span className="card-title">SENSEX Straddle Premium</span>
+                  <span className="card-title">SENSEX Straddle Premium<SessionTag date={sessionInfo.straddle.SENSEX} /></span>
                   <span style={{ fontSize: '14px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: '#2563eb' }}>
                     {marketData?.sensex?.straddle_premium ? Math.round(marketData.sensex.straddle_premium) : '—'}
                   </span>
@@ -422,7 +471,7 @@ function App() {
               {/* PCR */}
               <div className="card" style={{ marginTop: '12px', padding: '10px', minHeight: '280px', display: 'flex', flexDirection: 'column' }}>
                 <div className="card-header" style={{ marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
-                  <span className="card-title">PCR (OI) — Today</span>
+                  <span className="card-title">{sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX ? 'PCR (OI)' : 'PCR (OI) — Today'}<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></span>
                   <PCRHeader history={pcrHistory} marketData={marketData} />
                 </div>
                 <div style={{ flex: 1, minHeight: 0 }}>

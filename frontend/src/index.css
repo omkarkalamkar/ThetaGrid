@@ -1139,6 +1139,29 @@ body::before {
 
   .topbar-time {
     font-size: 11px;
+    display: none; /* market-status pill carries the time info on phones */
+  }
+
+  .topbar-status {
+    gap: 4px;
+  }
+
+  .market-status {
+    font-size: 10px !important;
+    padding: 3px 8px !important;
+  }
+
+  .market-status-detail {
+    display: none;
+  }
+
+  .status-badge {
+    white-space: nowrap;
+  }
+
+  /* On phones show the connection badge only when it is a problem */
+  .status-badge.conn-ok {
+    display: none;
   }
 }
 

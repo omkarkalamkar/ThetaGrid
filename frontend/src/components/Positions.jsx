@@ -6,6 +6,38 @@ import AdminTokenForm from './AdminTokenForm'
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
 const qtyOf = (pos) => parseInt(pos.netqty || 0, 10)
 
+const formatINR = (v) => {
+  const abs = Math.abs(v)
+  if (abs >= 1e7) return `₹${(v / 1e7).toFixed(2)}Cr`
+  if (abs >= 1e5) return `₹${(v / 1e5).toFixed(2)}L`
+  return `₹${Math.round(v).toLocaleString('en-IN')}`
+}
+
+// Short leg: bar of how much of the sold premium has decayed, plus ₹ left to capture.
+function DecayCell({ pos }) {
+  const qty = qtyOf(pos)
+  const avg = parseFloat(pos.netprice || 0)
+  const ltp = parseFloat(pos.ltp || 0)
+  if (qty === 0) return <span style={{ color: '#94a3b8' }}>—</span>
+  if (qty > 0) return <span style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '2px 6px', borderRadius: '4px' }}>HEDGE</span>
+  if (avg <= 0) return <span style={{ color: '#94a3b8' }}>—</span>
+
+  const pct = ((avg - ltp) / avg) * 100
+  const width = Math.max(0, Math.min(100, pct))
+  const color = pct >= 50 ? '#059669' : pct >= 0 ? '#2563eb' : '#dc2626'
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: '72px' }} title={`${pct.toFixed(1)}% of the sold premium has decayed`}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <div style={{ flex: 1, height: '4px', background: pct < 0 ? '#fee2e2' : '#e2e8f0', borderRadius: '2px', overflow: 'hidden' }}>
+          <div style={{ width: `${width}%`, height: '100%', background: color }} />
+        </div>
+        <span style={{ fontWeight: 700, color, fontSize: '11px', fontFamily: 'var(--font-mono)' }}>{pct.toFixed(0)}%</span>
+      </div>
+      <span style={{ color: '#64748b', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>{formatINR(ltp * -qty)} left</span>
+    </div>
+  )
+}
+
 export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired }) {
   const [positions, setPositions] = useState([])
   const [loading, setLoading] = useState(true)
@@ -54,17 +86,25 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
 
   const totalPnL = sortedPositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
 
-  // Current value of open legs if exited now (premium × units)
-  const totalMarketValue = sortedPositions.reduce((acc, pos) => {
-    const qty = qtyOf(pos)
-    return qty === 0 ? acc : acc + parseFloat(pos.ltp || 0) * Math.abs(qty)
-  }, 0)
-
-  // Premium paid/collected on open legs at average price (premium × units)
-  const netValue = sortedPositions.reduce((acc, pos) => {
-    const qty = qtyOf(pos)
-    return qty === 0 ? acc : acc + parseFloat(pos.netprice || 0) * Math.abs(qty)
-  }, 0)
+  // Option-seller view of open legs. Short legs: premium sold at avg price, and what is
+  // still left to capture at LTP. Long legs are treated as hedges.
+  const sellerStats = useMemo(() => {
+    let sold = 0, left = 0, hedgeCost = 0, hedgeValue = 0
+    for (const pos of sortedPositions) {
+      const qty = qtyOf(pos)
+      const avg = parseFloat(pos.netprice || 0)
+      const ltp = parseFloat(pos.ltp || 0)
+      if (qty < 0) {
+        sold += avg * -qty
+        left += ltp * -qty
+      } else if (qty > 0) {
+        hedgeCost += avg * qty
+        hedgeValue += ltp * qty
+      }
+    }
+    const captured = sold > 0 ? ((sold - left) / sold) * 100 : null
+    return { sold, left, captured, hedgeCost, hedgeValue }
+  }, [sortedPositions])
 
   const handleLogout = async () => {
     if (!window.confirm('Disconnect Angel One and remove the saved broker credentials from the server?')) return
@@ -169,12 +209,12 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
   }
 
   return (
-    <div style={{ padding: 'var(--space-md)', display: 'flex', flexDirection: 'column', gap: 'var(--space-md)', minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       <div className="card fade-in" style={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', padding: '16px 24px', borderBottom: '1px solid #e2e8f0' }}>
+        <div className="card-header" style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '12px', padding: '10px 8px', borderBottom: '1px solid #e2e8f0' }}>
           
           {/* Left Side: Title & Account Actions */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <span className="card-title" style={{ margin: 0 }}>💼 Open Positions ({positions.length})</span>
             {isConfigured && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: '#64748b', background: '#f8fafc', padding: '4px 8px', borderRadius: '4px', border: '1px solid #e2e8f0', fontWeight: 600 }}>
@@ -221,30 +261,33 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
             </div>
           </div>
 
-          {/* Right Side: Metrics */}
-          <div style={{ display: 'flex', gap: '24px', alignItems: 'center', fontSize: '13px' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Entry Value</span>
-              <span style={{ fontWeight: 700, color: '#64748b', fontSize: '14px' }}>
-                ₹{(netValue / 100000).toFixed(2)}L
-              </span>
+          {/* Right Side: Seller metrics */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))', gap: '10px', fontSize: '13px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px' }} title="Premium collected on open short legs (avg price × qty)">
+              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Premium Sold</span>
+              <span style={{ fontWeight: 700, color: '#334155', fontSize: '14px' }}>{formatINR(sellerStats.sold)}</span>
             </div>
-
-            <div style={{ width: '1px', height: '24px', background: '#cbd5e1' }}></div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Current Value</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px' }} title="Premium still in short legs at LTP — the most you can still make on them">
+              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Left to Capture</span>
               <span style={{ fontWeight: 700, color: '#1e40af', fontSize: '14px' }}>
-                ₹{(totalMarketValue / 100000).toFixed(2)}L
+                {formatINR(sellerStats.left)}
+                {sellerStats.captured != null && (
+                  <span style={{ display: 'block', fontSize: '10px', color: sellerStats.captured >= 0 ? '#059669' : '#dc2626' }}>
+                    {sellerStats.captured.toFixed(0)}% captured
+                  </span>
+                )}
               </span>
             </div>
-
-            <div style={{ width: '1px', height: '24px', background: '#cbd5e1' }}></div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+            {sellerStats.hedgeCost > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px' }} title="Current value of long (hedge) legs">
+                  <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Hedges</span>
+                  <span style={{ fontWeight: 700, color: '#64748b', fontSize: '14px' }}>{formatINR(sellerStats.hedgeValue)}</span>
+                </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 10px' }} title="Realised + unrealised P&L for the day (from Angel One)">
               <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Total P&L</span>
               <span style={{ fontWeight: 800, fontSize: '15px', color: totalPnL >= 0 ? 'var(--green)' : 'var(--red)' }}>
-                {totalPnL >= 0 ? '+' : ''}₹{totalPnL.toFixed(2)}
+                {totalPnL >= 0 ? '+' : '-'}{formatINR(Math.abs(totalPnL))}
               </span>
             </div>
           </div>
@@ -259,12 +302,11 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px' }}>
               <thead>
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>Symbol</th>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>Qty</th>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>Avg Price</th>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b' }}>LTP</th>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b', textAlign: 'right' }}>P&L</th>
-                  <th style={{ padding: '10px 16px', fontWeight: 600, color: '#64748b', textAlign: 'right' }}>Current Value</th>
+                  <th style={{ padding: '8px 8px', fontWeight: 600, color: '#64748b' }}>Symbol</th>
+                  <th style={{ padding: '8px 8px', fontWeight: 600, color: '#64748b' }}>Qty</th>
+                  <th style={{ padding: '8px 8px', fontWeight: 600, color: '#64748b' }}>Avg → LTP</th>
+                  <th style={{ padding: '8px 8px', fontWeight: 600, color: '#64748b', minWidth: '120px' }} title="Short legs: share of sold premium already decayed">Decay</th>
+                  <th style={{ padding: '8px 8px', fontWeight: 600, color: '#64748b', textAlign: 'right' }}>P&L</th>
                 </tr>
               </thead>
               <tbody>
@@ -282,7 +324,7 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
 
                   return (
                     <tr key={i} className="position-row" style={{ borderBottom: '1px solid #e2e8f0', transition: 'background 0.2s', opacity: isClosed ? 0.6 : 1, cursor: 'default' }}>
-                      <td style={{ padding: '12px 16px' }}>
+                      <td style={{ padding: '10px 8px' }}>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, color: '#0f172a' }}>
                             <span>{pos.symbolname ? `${pos.symbolname} ${parseInt(pos.strikeprice)}` : pos.tradingsymbol}</span>
@@ -291,20 +333,21 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
                           {formattedExpiry && <span style={{ fontSize: '10px', color: '#64748b', marginTop: '2px', fontWeight: 500 }}>Expiry: {formattedExpiry}</span>}
                         </div>
                       </td>
-                      <td style={{ padding: '12px 16px', fontWeight: 600, color: parseInt(pos.netqty) > 0 ? '#059669' : parseInt(pos.netqty) < 0 ? '#dc2626' : '#0f172a' }}>
+                      <td style={{ padding: '10px 8px', fontWeight: 600, color: parseInt(pos.netqty) > 0 ? '#059669' : parseInt(pos.netqty) < 0 ? '#dc2626' : '#0f172a' }}>
                         <div style={{ background: parseInt(pos.netqty) !== 0 ? '#f1f5f9' : 'transparent', padding: '4px 8px', borderRadius: '4px', display: 'inline-block' }}>
                           {pos.netqty}
                         </div>
                       </td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)' }}>₹{parseFloat(pos.netprice).toFixed(2)}</td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)' }}>₹{parseFloat(pos.ltp).toFixed(2)}</td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 700, color: pnl > 0 ? '#059669' : pnl < 0 ? '#dc2626' : '#0f172a', textAlign: 'right', fontSize: '13px' }}>
-                        {pnl > 0 ? '+' : ''}₹{pnl.toFixed(2)}
+                      <td style={{ padding: '10px 8px', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
+                        <span style={{ color: '#64748b' }}>{parseFloat(pos.netprice).toFixed(2)}</span>
+                        <span style={{ color: '#94a3b8', margin: '0 3px' }}>→</span>
+                        <span style={{ fontWeight: 600, color: '#0f172a' }}>{parseFloat(pos.ltp).toFixed(2)}</span>
                       </td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#1e40af', textAlign: 'right', fontSize: '12px' }}>
-                        {!isClosed ? (
-                          <span>₹{(parseFloat(pos.ltp) * Math.abs(qtyOf(pos))).toFixed(2)}</span>
-                        ) : '—'}
+                      <td style={{ padding: '10px 8px' }}>
+                        <DecayCell pos={pos} />
+                      </td>
+                      <td style={{ padding: '10px 8px', fontFamily: 'var(--font-mono)', fontWeight: 700, color: pnl > 0 ? '#059669' : pnl < 0 ? '#dc2626' : '#0f172a', textAlign: 'right', fontSize: '13px', whiteSpace: 'nowrap' }}>
+                        {pnl > 0 ? '+' : pnl < 0 ? '-' : ''}₹{Math.abs(pnl).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                       </td>
                     </tr>
                   )
