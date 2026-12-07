@@ -78,13 +78,13 @@ def atomic_write_json(path: str, data: Any):
 
 # ---------- Auth ----------
 def require_admin(x_admin_token: Optional[str] = Header(default=None)):
-    """Protects endpoints that expose or change the broker account."""
+    """
+    Protects endpoints that expose or change the broker account.
+    If ADMIN_TOKEN is empty, protection is off and these endpoints are public.
+    """
     expected = config.ADMIN_TOKEN
     if not expected:
-        raise HTTPException(
-            status_code=503,
-            detail="ADMIN_TOKEN is not set on the server. Add ADMIN_TOKEN=<long random string> to .env and restart.",
-        )
+        return True
     if not x_admin_token or not hmac.compare_digest(x_admin_token.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing admin token")
     return True
@@ -565,7 +565,7 @@ async def connect_broker() -> bool:
 async def lifespan(app: FastAPI):
     logger.info("ThetaGrid Backend Starting...")
     if not config.ADMIN_TOKEN:
-        logger.warning("ADMIN_TOKEN is not set: broker login, logout and positions endpoints are disabled.")
+        logger.warning("ADMIN_TOKEN is not set: broker login, logout and positions endpoints are PUBLIC.")
 
     if is_configured():
         logger.info("Angel One credentials found. Authenticating...")

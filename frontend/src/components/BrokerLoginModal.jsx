@@ -5,7 +5,7 @@ import AdminTokenForm from './AdminTokenForm'
 const inputStyle = { width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }
 const labelStyle = { display: 'block', fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '4px' }
 
-const BrokerLoginModal = ({ isOpen, onClose, onConnected }) => {
+const BrokerLoginModal = ({ isOpen, onClose, onConnected, adminRequired }) => {
   const [broker, setBroker] = useState('angelone')
   const [apiKey, setApiKey] = useState('')
   const [clientId, setClientId] = useState('')
@@ -14,7 +14,8 @@ const BrokerLoginModal = ({ isOpen, onClose, onConnected }) => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [success, setSuccess] = useState(false)
-  const [hasToken, setHasToken] = useState(!!getAdminToken())
+  const [tokenSaved, setHasToken] = useState(!!getAdminToken())
+  const hasToken = !adminRequired || tokenSaved
 
   if (!isOpen) return null
 

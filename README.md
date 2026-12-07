@@ -102,7 +102,7 @@ ANGEL_CLIENT_ID=your_client_id_here
 ANGEL_PASSWORD=your_password_here
 ANGEL_TOTP_SECRET=your_totp_secret_here
 
-ADMIN_TOKEN=            # required for broker login/logout and positions
+ADMIN_TOKEN=            # optional; empty = positions and broker login are public
 ALLOWED_ORIGINS=http://localhost:5173,https://thetagrid.peerpays.in
 
 BACKEND_PORT=8000
@@ -118,7 +118,8 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 **Security:** broker login/logout, positions and the debug endpoint require the
 `X-Admin-Token` header. The dashboard asks for the token once and keeps it in the
 browser's localStorage (the **LOCK** button forgets it). If `ADMIN_TOKEN` is empty
-those endpoints are disabled. Market data (`/ws`, `/api/market`, option chain) stays public.
+those endpoints are **public**: anyone with the link can see positions and P&L
+and change or disconnect the broker account. Market data (`/ws`, `/api/market`, option chain) stays public.
 
 **Broker login from the UI:** the backend first logs in to Angel One with the
 submitted credentials and saves them to `.env` only if the login succeeds. The

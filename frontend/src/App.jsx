@@ -22,6 +22,7 @@ function App() {
   const [connected, setConnected] = useState(false)
   const [isDemo, setIsDemo] = useState(true)
   const [isConfigured, setIsConfigured] = useState(false)
+  const [adminRequired, setAdminRequired] = useState(false)
   const [showLoginModal, setShowLoginModal] = useState(false)
   const [mobileView, setMobileView] = useState('home') // home, levels, straddle, chain, buildup
   const wsRef = useRef(null)
@@ -30,7 +31,7 @@ function App() {
   const refreshStatus = useCallback(() => {
     fetch(`${API_URL}/status`)
       .then(r => r.json())
-      .then(d => setIsConfigured(d.is_configured))
+      .then(d => { setIsConfigured(d.is_configured); setAdminRequired(!!d.admin_enabled) })
       .catch(console.error)
   }, [])
 
@@ -175,7 +176,7 @@ function App() {
 
   return (
     <div className="app">
-      <BrokerLoginModal isOpen={showLoginModal} onClose={() => setShowLoginModal(false)} onConnected={refreshStatus} />
+      <BrokerLoginModal isOpen={showLoginModal} onClose={() => setShowLoginModal(false)} onConnected={refreshStatus} adminRequired={adminRequired} />
       
       <TopBar 
         connected={connected} 
@@ -286,6 +287,7 @@ function App() {
                 isConfigured={isConfigured} 
                 onLoginClick={() => setShowLoginModal(true)} 
                 onLoggedOut={refreshStatus}
+                adminRequired={adminRequired}
               />
             </div>
 
@@ -311,6 +313,7 @@ function App() {
                 isConfigured={isConfigured} 
                 onLoginClick={() => setShowLoginModal(true)} 
                 onLoggedOut={refreshStatus}
+                adminRequired={adminRequired}
               />
             </div>
           )}

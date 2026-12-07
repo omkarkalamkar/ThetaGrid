@@ -6,12 +6,14 @@ import AdminTokenForm from './AdminTokenForm'
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
 const qtyOf = (pos) => parseInt(pos.netqty || 0, 10)
 
-export default function Positions({ isConfigured, onLoginClick, onLoggedOut }) {
+export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired }) {
   const [positions, setPositions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [isRefreshing, setIsRefreshing] = useState(false)
-  const [hasToken, setHasToken] = useState(!!getAdminToken())
+  const [tokenSaved, setHasToken] = useState(!!getAdminToken())
+  // No token needed when the server has ADMIN_TOKEN unset (public mode)
+  const hasToken = !adminRequired || tokenSaved
 
   const fetchPositions = useCallback(async () => {
     setIsRefreshing(true)
@@ -205,7 +207,7 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut }) {
               >
                 LOGOUT
               </button>
-              <button
+              {adminRequired && <button
                 onClick={lockDashboard}
                 title="Forget the admin token in this browser"
                 style={{
@@ -215,7 +217,7 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut }) {
                 }}
               >
                 LOCK
-              </button>
+              </button>}
             </div>
           </div>
 
