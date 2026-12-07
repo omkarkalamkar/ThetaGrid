@@ -74,7 +74,7 @@ function StrategyCard({ s, legs, a, lotSize, margin, onOpen }) {
         <span className="pb-card-name">{s.name}{s.smart && <span className="pb-smart">SMART</span>}</span>
         <span className="pb-card-legs">{legs.map(legText).join(' · ')}</span>
       </div>
-      <div className="pb-card-note">{s.note}</div>
+      <div className="pb-card-note">{s.note}{legs.some(l => l.smart_pending) ? ' · finding the best hedge…' : ''}</div>
       {a ? (
         <div className="pb-card-grid">
           <Metric label="Max profit" value={inr(a.maxProfit * q)} color="#047857" />

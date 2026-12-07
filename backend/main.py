@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -1061,6 +1062,31 @@ _hedge_scan_cache: Dict[str, Dict[str, Any]] = {}
 _hedge_scan_running: Dict[str, "asyncio.Future"] = {}
 
 
+_margin_api_lock = threading.Lock()
+_margin_api_last = 0.0
+MARGIN_API_GAP = 0.4  # Angel rejects bursts on the margin API ("exceeding access rate")
+
+
+def angel_margin_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """One margin call at a time with a gap between calls; one retry after a rate-limit refusal."""
+    global _margin_api_last
+    with _margin_api_lock:
+        for attempt in range(2):
+            wait = MARGIN_API_GAP - (time.time() - _margin_api_last)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                resp = smart_client.smart_api.getMarginApi(payload)
+                _margin_api_last = time.time()
+                return trade.parse_margin(resp)
+            except Exception as e:
+                _margin_api_last = time.time()
+                if attempt == 0 and "rate" in str(e).lower():
+                    time.sleep(1.5)
+                    continue
+                raise
+
+
 def _spread_margin_sync(index: str, sell_token: str, buy_token: str, lot: int) -> Optional[float]:
     key = f"{index}|{sell_token}|{buy_token}|{lot}"
     hit = _hedge_margin_cache.get(key)
@@ -1070,11 +1096,10 @@ def _spread_margin_sync(index: str, sell_token: str, buy_token: str, lot: int) -
         return None
     legs = [{"token": sell_token, "action": "SELL", "qty": lot}, {"token": buy_token, "action": "BUY", "qty": lot}]
     try:
-        value = trade.parse_margin(smart_client.smart_api.getMarginApi(
-            trade.margin_request(legs, trade.EXCHANGE[index], trade.PRODUCTS["NRML"])))["required"]
+        value = angel_margin_sync(trade.margin_request(legs, trade.EXCHANGE[index], trade.PRODUCTS["NRML"]))["required"]
     except Exception as e:
         logger.warning(f"Hedge margin failed: {e}")
-        value = None
+        return None  # not cached: the next scan tries again
     if len(_hedge_margin_cache) > 2000:
         _hedge_margin_cache.clear()
     _hedge_margin_cache[key] = {"at": time.time(), "value": value}
@@ -1153,7 +1178,14 @@ async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depe
         sold = {l["type"]: l["strike"] for l in st["legs"] if l["action"] == "SELL"}
         for leg in st["legs"]:
             if leg.get("smart") and leg["type"] in sold:
-                scan = await hedge_scan(index, leg["type"], sold[leg["type"]], chain, lot)
+                # Never wait for a scan here (8 margin calls); start it and use it on the next poll
+                key = f"{index}|{leg['type']}|{sold[leg['type']]}"
+                hit = _hedge_scan_cache.get(key)
+                if hit is None or time.time() - hit["at"] >= HEDGE_SCAN_TTL:
+                    if key not in _hedge_scan_running:
+                        asyncio.ensure_future(hedge_scan(index, leg["type"], sold[leg["type"]], chain, lot))
+                    leg["smart_pending"] = hit is None
+                scan = hit["data"] if hit else None
                 if scan and scan["recommended"] is not None:
                     leg["strike"] = scan["recommended"]
                     leg["roi_basis"] = scan["basis"]
@@ -1214,8 +1246,8 @@ async def trade_margin(req: TradeRequest, _: bool = Depends(require_admin)):
     if hit and time.time() - hit["at"] < 20:
         return hit["data"]
     try:
-        data = trade.parse_margin(smart_client.smart_api.getMarginApi(
-            trade.margin_request(legs, trade.EXCHANGE[index], product)))
+        data = await asyncio.get_event_loop().run_in_executor(
+            None, angel_margin_sync, trade.margin_request(legs, trade.EXCHANGE[index], product))
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Could not get margin: {e}")
     if len(_margin_cache) > 300:

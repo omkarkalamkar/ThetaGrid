@@ -37,7 +37,7 @@ SMART = "smart"
 SMART_FALLBACK_DELTA = 0.02
 HEDGE_ROI_TOLERANCE = float(os.getenv("HEDGE_ROI_TOLERANCE", "0.92"))  # within 8% of the best ROI
 HEDGE_SCAN_COUNT = 8
-HEDGE_MIN_DELTA = 0.004  # below this the option is a 0.05 lottery ticket, useless as a hedge
+HEDGE_MIN_DELTA = 0.01  # further out the option is a lottery ticket, useless as a hedge
 
 
 def _spread(t: str, sell: float, buy: Any):
