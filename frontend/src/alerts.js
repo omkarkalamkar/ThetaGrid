@@ -52,6 +52,21 @@ export function evaluateAlerts(state, data, pcrHistory, nowMs, cfg = ALERT_CONFI
   const out = []
   if (!data || data.demo_mode || !data.timestamp) return out
   const hm = data.timestamp.substring(0, 5)
+
+  // Closing writers: one tip per index per day, in the last minutes of the session
+  if (hm >= '15:25' && hm < '15:32') {
+    for (const idx of INDICES) {
+      const tip = data[idx.toLowerCase()]?.closing_tip
+      if (!tip?.signal) continue
+      fire(state, out, `closing-${idx}-${tip.date}`, nowMs, 24 * 3600 * 1000, {
+        type: 'closing',
+        tone: tip.signal === 'bullish' ? 'bullish' : 'bearish',
+        title: `${idx} closing: writers ${tip.signal}${tip.strength === 'strong' ? ' (strong)' : ''}`,
+        message: tip.text,
+      })
+    }
+  }
+
   if (hm < MARKET_OPEN || hm >= MARKET_CLOSE) return out
 
   for (const idx of INDICES) {

@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { adminFetch, AuthError, getAdminToken } from '../api'
 import AdminTokenForm from './AdminTokenForm'
-import { resolveLegs, analyse, legsKey } from '../strategy'
+import { resolveLegs, analyse, legsKey, legTags } from '../strategy'
 
 const inr = (v) => {
   if (v == null || Number.isNaN(v)) return '—'
@@ -63,15 +63,85 @@ function Metric({ label, value, color, sub }) {
   )
 }
 
+function Tags({ tags }) {
+  if (!tags?.length) return null
+  return (
+    <div className="pb-tags">
+      {tags.map((t, i) => <span key={i} className={`pb-tag ${t.ok ? 'ok' : 'bad'}`}>{t.ok ? '✓' : '!'} {t.text}</span>)}
+    </div>
+  )
+}
+
+const LEVEL = {
+  strong: { label: 'Strong', color: '#047857' },
+  medium: { label: 'Medium', color: '#2563eb' },
+  weak: { label: 'Weak', color: '#b45309' },
+  conflict: { label: 'Conflicting', color: '#b91c1c' },
+}
+const sigColor = (v) => (v > 0.15 ? '#047857' : v < -0.15 ? '#b91c1c' : '#64748b')
+
+// Market read: direction, how strong, what that means for size; details on tap
+function InsightPanel({ data }) {
+  const [open, setOpen] = useState(false)
+  const ins = data.insight
+  if (!ins) return null
+  const dir = BIAS[ins.direction]
+  const lvl = LEVEL[ins.level] || LEVEL.medium
+  const pcrBias = BIAS[data.bias_auto]
+  const closing = ins.closing
+  return (
+    <div className="pb-ins">
+      <button className="pb-ins-head" onClick={() => setOpen(o => !o)}>
+        <div className="pb-ins-main">
+          <span style={{ color: dir.color }}>{dir.label}</span>
+          <span className="pb-ins-level" style={{ color: lvl.color }}>{lvl.label} {ins.conviction}</span>
+          <div className="pb-ins-bar"><div style={{ width: `${ins.conviction}%`, background: lvl.color }} /></div>
+        </div>
+        <div className="pb-ins-sub">
+          PCR {data.pcr != null ? data.pcr.toFixed(2) : '—'} → {pcrBias.label}, {pcrBias.read} · Size <b>{Math.round(ins.size * 100)}%</b> of usual
+          {ins.reasons.length > 0 && <> · {ins.reasons.join('; ')}</>}
+          <span className="pb-ins-more">{open ? '▴' : '▾'}</span>
+        </div>
+      </button>
+      {closing?.text && (
+        <div className={`pb-ins-close ${closing.signal}`}>
+          <b>Closing writers{closing.today ? ' today' : ` (${new Date(`${closing.date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })})`}:</b> {closing.text}
+        </div>
+      )}
+      {open && (
+        <div className="pb-ins-detail">
+          <div className="pb-sigs">
+            {ins.signals.map(sg => (
+              <span key={sg.key} className="pb-sig" style={{ color: sigColor(sg.score) }}>
+                {sg.label} <b>{sg.value}</b>
+              </span>
+            ))}
+            {!ins.signals.length && <span className="pb-sig">Not enough live data yet</span>}
+          </div>
+          {ins.vol && <div className="pb-ins-line">{ins.vol.text}</div>}
+          {(ins.walls?.PE || ins.walls?.CE) && (
+            <div className="pb-ins-line">
+              OI walls: {ins.walls.PE && <>put <b>{pts(ins.walls.PE.strike)}</b> ({(ins.walls.PE.oi / 1e5).toFixed(1)}L)</>}
+              {ins.walls.PE && ins.walls.CE && ' · '}
+              {ins.walls.CE && <>call <b>{pts(ins.walls.CE.strike)}</b> ({(ins.walls.CE.oi / 1e5).toFixed(1)}L)</>}
+            </div>
+          )}
+          <div className="pb-ins-line muted">Spot {pts(data.spot || 0)} · IV {data.atm_iv ? data.atm_iv.toFixed(1) : '—'}% · {data.dte ?? '—'} DTE · 1σ ±{data.expected_move ? pts(data.expected_move) : '—'} · PCR bands {data.bands.bearish} / {data.bands.bullish}</div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 const legText = (l) => `${l.action === 'SELL' ? 'S' : 'B'} ${pts(l.strike)} ${l.type}`
 
 function StrategyCard({ s, legs, a, lotSize, margin, onOpen }) {
   const q = lotSize || 0
   const roi = a && margin?.required ? (a.maxProfit * q) / margin.required * 100 : null
   return (
-    <button className="pb-card" onClick={onOpen}>
+    <button className={`pb-card ${s.recommended ? 'rec' : ''}`} onClick={onOpen}>
       <div className="pb-card-head">
-        <span className="pb-card-name">{s.name}{s.smart && <span className="pb-smart">SMART</span>}</span>
+        <span className="pb-card-name">{s.name}{s.recommended && <span className="pb-rec">RECOMMENDED</span>}{s.smart && <span className="pb-smart">SMART</span>}</span>
         <span className="pb-card-legs">{legs.map(legText).join(' · ')}</span>
       </div>
       <div className="pb-card-note">{s.note}{legs.some(l => l.smart_pending) ? ' · finding the best hedge…' : ''}</div>
@@ -84,6 +154,7 @@ function StrategyCard({ s, legs, a, lotSize, margin, onOpen }) {
           <Metric label="POP" value={a.pop == null ? '—' : pct(a.pop * 100, 0)} />
         </div>
       ) : <div className="pb-card-note">Waiting for prices…</div>}
+      <Tags tags={s.tags} />
       <div className="pb-card-foot">per lot · tap to edit and place</div>
     </button>
   )
@@ -144,7 +215,10 @@ function HedgeScan({ index, type, sellStrike, hedgeStrike, onPick }) {
 
 function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
   const [legs, setLegs] = useState(strategy.legs)
-  const [lots, setLots] = useState(() => loadLots(data.index))
+  const [usual] = useState(() => loadLots(data.index)) // what the user normally trades
+  const size = data.insight?.size ?? 1
+  const suggested = Math.max(1, Math.round(usual * size))
+  const [lots, setLots] = useState(suggested)
   const [step, setStep] = useState('edit') // edit | confirm | placing | done
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
@@ -266,12 +340,23 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
               )
             })}
 
+            <Tags tags={legTags(live, data.insight?.walls, data.spot, data.expected_move)} />
+
             <div className="pb-lots">
               <span>Lots</span>
               <Stepper value={lots} onChange={setLotsSaved} max={data.max_lots} />
               <span className="pb-lots-qty">{qty} qty</span>
+              {suggested != null && suggested !== lots && (
+                <button className="pb-fit sug" onClick={() => setLots(suggested)} title={`${Math.round(data.insight.size * 100)}% of your usual ${usual} lots`}>Suggested {suggested}</button>
+              )}
               {fits != null && <button className="pb-fit" onClick={() => setLotsSaved(Math.max(1, Math.min(fits, data.max_lots)))}>Fits {fits}</button>}
             </div>
+
+            {size < 1 && (
+              <div className="pb-msg warn">
+                Size cut to {Math.round(size * 100)}% of your usual {usual} lot{usual > 1 ? 's' : ''}: {data.insight.reasons.join('; ')}
+              </div>
+            )}
 
             {a && (
               <div className="pb-grid">
@@ -429,18 +514,7 @@ export default function PositionBuilder({ adminRequired, isConfigured, onLoginCl
         </div>
       </div>
 
-      {data && (
-        <div className="pb-read" style={{ borderColor: auto.color }}>
-          <div>
-            <div className="pb-read-main">
-              PCR {data.pcr != null ? data.pcr.toFixed(2) : '—'} → <span style={{ color: auto.color }}>{auto.label}</span>, {auto.read}
-            </div>
-            <div className="pb-read-sub">
-              Spot {pts(data.spot || 0)} · ATM {pts(data.atm_strike || 0)} · IV {data.atm_iv ? data.atm_iv.toFixed(1) : '—'}% · {data.dte ?? '—'} DTE · bands {data.bands.bearish} / {data.bands.bullish}
-            </div>
-          </div>
-        </div>
-      )}
+      {data && <InsightPanel data={data} />}
 
       <div className="pb-bias">
         {['auto', 'bullish', 'neutral', 'bearish'].map(k => (

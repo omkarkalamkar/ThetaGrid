@@ -1556,3 +1556,26 @@ body::before {
 .pb-hs tbody tr:hover { background: #f8fafc; }
 .pb-hs tr.cur td { background: #eff6ff; color: #0f172a; font-weight: 700; }
 .pb-hs-foot, .pb-hs-empty { font-size: 10.5px; color: #6b7280; margin-top: 4px; }
+.pb-rec { margin-left: 6px; font-size: 9px; font-weight: 800; padding: 2px 5px; border-radius: 4px; vertical-align: middle; letter-spacing: 0.3px; color: #fff; background: #0f172a; }
+.pb-card.rec { border-color: #0f172a; box-shadow: 0 0 0 1px #0f172a inset; }
+.pb-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.pb-tag { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 6px; }
+.pb-tag.ok { color: #047857; background: #ecfdf5; }
+.pb-tag.bad { color: #b45309; background: #fffbeb; }
+.pb-fit.sug { margin-left: 0; border-color: #0f172a; background: #0f172a; color: #fff; }
+.pb-ins { flex-shrink: 0; background: #fff; border: 1px solid #e7e9ee; border-radius: 10px; overflow: hidden; }
+.pb-ins-head { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; cursor: pointer; font: inherit; color: inherit; }
+.pb-ins-main { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 800; }
+.pb-ins-level { font-size: 12px; font-weight: 700; white-space: nowrap; }
+.pb-ins-bar { flex: 1; height: 6px; border-radius: 3px; background: #f1f5f9; overflow: hidden; }
+.pb-ins-bar > div { height: 100%; border-radius: 3px; }
+.pb-ins-sub { font-size: 11px; color: #475569; margin-top: 3px; line-height: 1.35; }
+.pb-ins-more { margin-left: 6px; color: #94a3b8; }
+.pb-ins-close { font-size: 11.5px; padding: 6px 10px; line-height: 1.35; border-top: 1px solid #f1f5f9; }
+.pb-ins-close.bullish { background: #ecfdf5; color: #065f46; }
+.pb-ins-close.bearish { background: #fef2f2; color: #991b1b; }
+.pb-ins-detail { border-top: 1px solid #f1f5f9; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+.pb-sigs { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.pb-sig { font-size: 11px; font-weight: 600; }
+.pb-ins-line { font-size: 11px; color: #334155; }
+.pb-ins-line.muted { color: #94a3b8; }

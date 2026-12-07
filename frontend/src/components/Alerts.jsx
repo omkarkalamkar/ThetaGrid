@@ -11,7 +11,7 @@ export const TONE = {
   info: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe', icon: '●' },
 }
 
-const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true }
+const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true }
 
 export function loadPrefs() {
   try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') } } catch { return DEFAULT_PREFS }
@@ -154,13 +154,14 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
           <div style={{ padding: '10px 12px', borderBottom: '1px solid #e2e8f0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
               <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>Seller Alerts</span>
-              <span style={{ fontSize: '10px', color: '#94a3b8' }}>09:15–15:30 IST · tab must be open</span>
+              <span style={{ fontSize: '10px', color: '#94a3b8' }}>09:15–15:32 IST · tab must be open</span>
             </div>
             <Toggle label="Alerts on" checked={prefs.enabled} onChange={set('enabled')} />
             <div style={{ paddingLeft: '10px', borderLeft: '2px solid #f1f5f9', margin: '2px 0' }}>
               <Toggle label="PCR crosses 1.0 / moves fast (15 min)" checked={prefs.pcr} onChange={set('pcr')} disabled={!prefs.enabled} />
               <Toggle label="Straddle above Day Avg" checked={prefs.straddle} onChange={set('straddle')} disabled={!prefs.enabled} />
               <Toggle label="Spot near / breaks OI support-resistance" checked={prefs.level} onChange={set('level')} disabled={!prefs.enabled} />
+              <Toggle label="Closing writers tip (15:25)" checked={prefs.closing} onChange={set('closing')} disabled={!prefs.enabled} />
             </div>
             <Toggle label="Sound" checked={prefs.sound} onChange={set('sound')} disabled={!prefs.enabled} />
             <Toggle

@@ -27,6 +27,7 @@ from config import (
 )
 from calculations import classify_oi_buildup
 import events
+import insights
 import trade
 from persistence import load_persistence, update_persistence
 from smartapi_client import live_engine, smart_client
@@ -154,6 +155,7 @@ def day_history_response(hist: Dict[str, Any], index: str, keep=lambda p: True) 
     return {"index": index, "history": [], "session_date": hist["date"], "is_last_session": False}
 
 
+closing_tracker = insights.ClosingTracker("closing_buildup.json")
 straddle_history = load_day_history(STRADDLE_FILE)
 pcr_history = load_day_history(PCR_FILE)
 
@@ -603,6 +605,30 @@ def record_straddle_history(data: Dict[str, Any], now: datetime):
             snap["vwap"] = hist[-1].get("vwap")
 
 
+def track_closing(data: Dict[str, Any], now: datetime):
+    """Feed the 15:15-15:30 writer tracker, and put today's tip in the snapshot (for the alert)."""
+    for index in INDEX_CONFIG:
+        snap = data.get(index.lower(), {})
+        hm = (now.hour, now.minute)
+        if insights.CLOSE_FROM <= hm <= (15, 31) and snap.get("_live_spot"):
+            rows = []
+            for o in smart_client.get_nearest_expiry_options(index):
+                sym, tok = o.get("symbol", ""), o.get("token")
+                typ = "CE" if sym.endswith("CE") else "PE" if sym.endswith("PE") else None
+                if not typ or not tok:
+                    continue
+                try:
+                    strike = float(o.get("strike", 0)) / 100.0
+                except (TypeError, ValueError):
+                    continue
+                rows.append({"token": tok, "strike": strike, "type": typ,
+                             "oi": live_engine.live_oi.get(tok, 0) or 0, "ltp": live_engine.live_prices.get(tok, 0) or 0})
+            closing_tracker.update(now, index, rows, snap.get("spot"), time.time())
+        tip = closing_tracker.latest(index, now)
+        if tip and tip.get("today") and tip.get("signal"):
+            snap["closing_tip"] = {"date": tip["date"], "signal": tip["signal"], "strength": tip["strength"], "text": tip["text"]}
+
+
 async def broadcast_loop():
     """Every second: build the market snapshot and push it to all WebSocket clients."""
     while True:
@@ -615,6 +641,8 @@ async def broadcast_loop():
                 data: Dict[str, Any] = {"demo_mode": False}
                 for index in INDEX_CONFIG:
                     data[index.lower()] = build_index_snapshot(index)
+
+                track_closing(data, now)
 
                 vix_prev = live_engine.prev_close.get(VIX_TOKEN) or market_state["vix"].get("prev_close")
                 vix = live_engine.live_prices.get(VIX_TOKEN)
@@ -868,13 +896,16 @@ async def get_option_chain(index: str = "NIFTY"):
 
 @app.get("/api/buildup/{index}")
 async def get_buildup_summary(index: str = "NIFTY"):
+    return compute_buildup(_check_index(index))
+
+
+def compute_buildup(index: str) -> Dict[str, Any]:
     """
     OI buildup since the open, seller view. Calls from ATM upward and puts from ATM
     downward (the side sellers write); ATM counts on both sides.
     Everything is weighted by the size of the OI change, not by the number of strikes,
     so one strike with +50 lakh outweighs ten far strikes with a few lots each.
     """
-    index = _check_index(index)
     chain = global_chains.get(index, [])
     atm = market_state.get(index.lower(), {}).get("atm_strike")
 
@@ -920,6 +951,7 @@ async def get_buildup_summary(index: str = "NIFTY"):
         "has_baseline": len(oi_baseline.get(index, {})) > 0,
         "sentiment": sentiment,
         "bull_share": round(bull_share, 3),
+        "flow_total": total,
         "call_writing": call_writing,
         "put_writing": put_writing,
         "call_flow": flow["call"],
@@ -1173,7 +1205,27 @@ async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depe
     expiry = smart_client.get_expiry_date(index)
     now = now_ist()
 
+    spot = snap.get("spot") or 0
+    days = ((expiry - now.date()).days + 1) if expiry else 1
+    upcoming = events.upcoming_events(max(2, min(days, 14)))["events"]
+
+    # Market read: how strong is the case, and what does that mean for size and setup
+    buildup = compute_buildup(index)
+    vol = insights.straddle_state(straddle_history.get(index, []))
+    closing = closing_tracker.latest(index, now)
+    overnight = insights.overnight_risks(now, upcoming)
+    insight = insights.conviction(
+        snap.get("pcr"), insights.pcr_change(pcr_history.get(index, [])),
+        buildup["bull_share"] if buildup.get("flow_total") else None,
+        snap.get("change"), closing, auto_bias, overnight, vol,
+        (trade.PCR_BEARISH, trade.PCR_BULLISH))
+    walls = {t: insights.oi_wall(chain, t, spot) for t in ("PE", "CE")} if spot else {}
+    insight.update(vol=vol, closing=closing, overnight=overnight, walls=walls)
+
     strategies = trade.build_strategies(use_bias, chain, atm) if chain and atm else []
+    wall_st = trade.wall_strategy(use_bias, chain, walls)
+    if wall_st:
+        strategies.insert(1, wall_st)
     for st in strategies:
         sold = {l["type"]: l["strike"] for l in st["legs"] if l["action"] == "SELL"}
         for leg in st["legs"]:
@@ -1191,8 +1243,20 @@ async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depe
                     leg["roi_basis"] = scan["basis"]
     strategies = trade.dedupe_strategies(strategies)
 
-    days = ((expiry - now.date()).days + 1) if expiry else 1
-    upcoming = events.upcoming_events(max(1, min(days, 14)))["events"]
+    em = snap.get("expected_move")
+    for st in strategies:
+        st["tags"] = [t for l in st["legs"] for t in insights.leg_tags(l, walls, spot, em)]
+    by_id = {st["id"]: st for st in strategies}
+    behind_wall = lambda st: all(t["ok"] for t in st["tags"] if t["kind"] == "wall")
+    rec_id = insights.RECOMMENDED_IDS[use_bias][insight["setup"]]
+    if insight["setup"] == "closer" and (rec_id not in by_id or not behind_wall(by_id[rec_id])):
+        # Strong case, but the closer strike sits inside the OI wall: sell at the wall instead
+        rec_id = "wall" if "wall" in by_id else insights.RECOMMENDED_IDS[use_bias]["smart"]
+    if rec_id not in by_id:
+        rec_id = insights.RECOMMENDED_IDS[use_bias]["smart"]
+    for st in strategies:
+        st["recommended"] = st["id"] == rec_id
+    strategies.sort(key=lambda st: not st["recommended"])
     warnings = trade.build_warnings(snap, market_state.get("vix", {}).get("value"), expiry, now,
                                     upcoming, _market_open_for_orders(now))
     return {
@@ -1215,6 +1279,7 @@ async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depe
         "chain": trade.chain_for_ui(chain, instruments),
         "strategies": strategies,
         "hedge_tolerance": trade.HEDGE_ROI_TOLERANCE,
+        "insight": insight,
         "warnings": warnings,
         "timestamp": now.isoformat(),
     }

@@ -89,3 +89,24 @@ export function analyse(legs, ctx) {
 }
 
 export const legsKey = (legs) => legs.map(l => `${l.action}${l.type}${l.strike}`).join('|')
+
+const lakh = (v) => `${(v / 1e5).toFixed(1)}L`
+
+// Same checks as the backend's leg_tags, so the editor updates as strikes change
+export function legTags(legs, walls, spot, em) {
+  const out = []
+  for (const l of legs) {
+    if (l.action !== 'SELL') continue
+    const w = walls?.[l.type]
+    if (w) {
+      const behind = l.type === 'PE' ? l.strike <= w.strike : l.strike >= w.strike
+      out.push({ kind: 'wall', ok: behind, text: `${behind ? 'Behind' : 'Inside'} ${l.type === 'PE' ? 'put' : 'call'} wall ${Math.round(w.strike).toLocaleString('en-IN')} (${lakh(w.oi)})` })
+    }
+    if (em && spot) {
+      const edge = l.type === 'PE' ? spot - em : spot + em
+      const outside = l.type === 'PE' ? l.strike <= edge : l.strike >= edge
+      out.push({ kind: 'em', ok: outside, text: `${outside ? 'Outside' : 'Inside'} 1σ move (${Math.round(edge).toLocaleString('en-IN')})` })
+    }
+  }
+  return out
+}

@@ -136,6 +136,27 @@ def build_strategies(bias: str, chain: List[Dict], atm: float) -> List[Dict[str,
     return out
 
 
+def wall_strategy(bias: str, chain: List[Dict], walls: Dict[str, Optional[Dict]],
+                  min_delta: float = 0.02, max_delta: float = 0.25) -> Optional[Dict[str, Any]]:
+    """Sell right at the biggest OI wall (writers defend it), smart hedge beyond it."""
+    types = {"bullish": ["PE"], "bearish": ["CE"], "neutral": ["CE", "PE"]}[bias]
+    legs = []
+    for t in types:
+        w = walls.get(t)
+        if not w or not (min_delta <= w["delta"] <= max_delta):
+            return None
+        hedge = _pick_strike(chain, t, SMART_FALLBACK_DELTA, 0)
+        if hedge is None or (t == "PE" and hedge >= w["strike"]) or (t == "CE" and hedge <= w["strike"]):
+            hedge = _further_otm(chain, t, w["strike"])
+        if hedge is None:
+            return None
+        legs.append({"action": "SELL", "type": t, "strike": w["strike"]})
+        legs.append({"action": "BUY", "type": t, "strike": hedge, "smart": True})
+    legs.sort(key=lambda l: l["action"] != "SELL")
+    name = {"bullish": "Put spread · at OI wall", "bearish": "Call spread · at OI wall", "neutral": "Iron condor · at OI walls"}[bias]
+    return {"id": "wall", "name": name, "note": "Sold at the biggest OI strike, which writers defend; smart hedge", "legs": legs, "smart": True}
+
+
 def dedupe_strategies(strategies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Two templates can land on the same strikes: show each set once (the first, i.e. the smart one)."""
     seen, unique = set(), []
