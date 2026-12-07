@@ -1396,3 +1396,52 @@ body::before {
   .m-tick-change { font-size: 10px; }
   .pos-pnl { font-size: 23px; }
 }
+
+/* ── Mobile pages: each tab fits the screen, no page scroll ── */
+@media (max-width: 900px) {
+  .mobile-view {
+    overflow: hidden;
+    padding: 0 0 calc(62px + env(safe-area-inset-bottom));
+  }
+  .m-page {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px;
+    font-feature-settings: 'tnum' 1, 'cv11' 1;
+    min-height: 0;
+  }
+  .m-page > * { flex-shrink: 0; }
+  .m-page > .m-fill { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .m-fill-body { flex: 1; min-height: 0; position: relative; }
+  .m-scroll { overflow-y: auto; overscroll-behavior: contain; }
+  .m-page > .m-positions.m-fill { display: block; }
+  .m-page-switch { display: flex; justify-content: center; }
+  .m-page-switch .m-switch { width: 100%; }
+  .m-page-switch .m-switch button { flex: 1; padding: 7px 0; font-size: 12px; }
+  .m-big-num { font-size: 15px; font-weight: 700; color: #2563eb; }
+  .m-page .m-levels td { padding: 6px 2px; }
+}
+@media (max-width: 900px) {
+  .m-page > .m-fill.m-fill-lg { flex-grow: 1.25; }
+}
+
+/* ── Events ── */
+.ev-list { display: flex; flex-direction: column; gap: 14px; }
+.ev-day-head { display: flex; align-items: baseline; gap: 6px; font-size: 12px; font-weight: 700; color: #0f172a; padding-bottom: 6px; border-bottom: 1px solid #e7e9ee; }
+.ev-day-head span { font-size: 11px; font-weight: 500; color: #9ca3af; }
+.ev-row { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px solid #f0f2f5; }
+.ev-row:last-child { border-bottom: 0; }
+.ev-row.holiday { background: #fffbeb; margin: 4px -8px; padding: 9px 8px; border-radius: 8px; border-bottom: 0; }
+.ev-time { width: 44px; flex-shrink: 0; font-size: 12px; font-weight: 700; color: #0f172a; font-feature-settings: 'tnum' 1; padding-top: 1px; }
+.ev-row.holiday .ev-time { font-size: 10px; color: #b45309; }
+.ev-body { min-width: 0; flex: 1; }
+.ev-title { font-size: 13px; font-weight: 600; color: #111827; line-height: 1.35; }
+.ev-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.ev-chip { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; letter-spacing: 0.3px; }
+.ev-tag { font-size: 10px; font-weight: 600; color: #6b7280; background: #f1f2f4; padding: 1px 6px; border-radius: 4px; }
+.ev-tag.holiday { color: #b45309; background: #fef3c7; }
+.ev-note { font-size: 10.5px; font-weight: 600; }
+.ev-empty { padding: 28px 0; text-align: center; color: #94a3b8; font-size: 13px; }
+.ev-foot { font-size: 10px; color: #9ca3af; text-align: center; padding-top: 4px; }

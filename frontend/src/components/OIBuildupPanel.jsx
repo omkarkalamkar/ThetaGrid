@@ -91,12 +91,12 @@ function SideCard({ side, d }) {
             const k = KIND[m.buildup] || KIND.Neutral
             const isAtm = m.strike === d.atm_strike
             return (
-              <div key={m.strike} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', alignItems: 'center', gap: '5px', padding: '2px 0' }}>
-                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '11px', color: '#1e293b' }}>
-                  {m.strike.toLocaleString('en-IN')}{isAtm && <span style={{ fontSize: '8px', color: '#2563eb', marginLeft: '3px' }}>ATM</span>}
+              <div key={m.strike} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto auto', alignItems: 'center', gap: '4px', padding: '2px 0' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '11px', color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'clip' }}>
+                  {m.strike.toLocaleString('en-IN')}{isAtm && <span style={{ fontSize: '7px', color: '#2563eb', marginLeft: '2px', verticalAlign: 'top' }}>ATM</span>}
                 </span>
                 <span title={k.label} style={{ fontSize: '8px', fontWeight: 800, color: k.color, background: k.bg, padding: '1px 4px', borderRadius: '3px', letterSpacing: '0.3px' }}>{k.tag}</span>
-                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '11px', textAlign: 'right', minWidth: '46px', color: m.oi_change > 0 ? '#0f172a' : '#b45309' }}>{formatOI(m.oi_change)}</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '11px', textAlign: 'right', minWidth: '38px', whiteSpace: 'nowrap', color: m.oi_change > 0 ? '#0f172a' : '#b45309' }}>{formatOI(m.oi_change)}</span>
               </div>
             )
           })}

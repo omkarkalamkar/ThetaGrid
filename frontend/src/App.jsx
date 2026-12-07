@@ -12,6 +12,7 @@ import BrokerLoginModal from './components/BrokerLoginModal'
 import { API_URL, WS_URL } from './api'
 import SessionTag from './components/SessionTag'
 import MobileDashboard from './components/MobileDashboard'
+import EventsPanel from './components/EventsPanel'
 import { createAlertState, evaluateAlerts } from './alerts'
 import { AlertToasts, loadPrefs, savePrefs, loadLog, saveLog, playBeep, desktopNotify } from './components/Alerts'
 
@@ -20,11 +21,11 @@ const CHART_START = '09:15'
 const CHART_END = '15:40'
 
 const MOBILE_NAV = [
-  { id: 'm-home', label: 'Home', icon: <><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" /></> },
-  { id: 'm-levels', label: 'Levels', icon: <><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></> },
-  { id: 'm-charts', label: 'Charts', icon: <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /> },
-  { id: 'm-buildup', label: 'Buildup', icon: <><line x1="12" y1="20" x2="12" y2="10" /><line x1="18" y1="20" x2="18" y2="4" /><line x1="6" y1="20" x2="6" y2="16" /></> },
-  { id: 'm-chain', label: 'Heatmap', icon: <><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></> },
+  { id: 'home', label: 'Home', icon: <><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" /></> },
+  { id: 'levels', label: 'Levels', icon: <><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></> },
+  { id: 'charts', label: 'Straddle', icon: <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /> },
+  { id: 'oi', label: 'OI', icon: <><line x1="12" y1="20" x2="12" y2="10" /><line x1="18" y1="20" x2="18" y2="4" /><line x1="6" y1="20" x2="6" y2="16" /></> },
+  { id: 'events', label: 'Events', icon: <><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></> },
 ]
 
 function App() {
@@ -38,15 +39,7 @@ function App() {
   const [isConfigured, setIsConfigured] = useState(false)
   const [adminRequired, setAdminRequired] = useState(false)
   const [showLoginModal, setShowLoginModal] = useState(false)
-  const [mobileView, setMobileView] = useState('m-home') // section in view on mobile
-  const mobileScrollRef = useRef(null)
-  const jumpTo = useCallback((id) => {
-    const root = mobileScrollRef.current
-    const el = document.getElementById(id)
-    if (!root || !el) return
-    setMobileView(id)
-    root.scrollTo({ top: id === 'm-home' ? 0 : el.offsetTop - 6, behavior: 'smooth' })
-  }, [])
+  const [mobileView, setMobileView] = useState('home') // mobile tab: home, levels, charts, oi, events
   const wsRef = useRef(null)
   const reconnectTimer = useRef(null)
   // Per chart/index: undefined = not loaded, 'YYYY-MM-DD' = showing that past session, null = today
@@ -448,9 +441,11 @@ function App() {
           </div>
         </div>
 
-        {/* Mobile: one scrolling page; the bottom nav jumps between sections */}
-        <div className="mobile-view" ref={mobileScrollRef}>
+        {/* Mobile: one screen per tab */}
+        <div className="mobile-view">
           <MobileDashboard
+            page={mobileView}
+            eventsPanel={<EventsPanel />}
             marketData={marketData}
             straddleHistory={straddleHistory}
             pcrHistory={pcrHistory}
@@ -464,8 +459,6 @@ function App() {
               onLoggedOut: refreshStatus,
               adminRequired,
             }}
-            onActiveSection={setMobileView}
-            scrollRootRef={mobileScrollRef}
           />
         </div>
 
@@ -474,7 +467,7 @@ function App() {
             <button
               key={item.id}
               className={`mobile-nav-btn ${mobileView === item.id ? 'active' : ''}`}
-              onClick={() => jumpTo(item.id)}
+              onClick={() => setMobileView(item.id)}
             >
               <svg className="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 {item.icon}

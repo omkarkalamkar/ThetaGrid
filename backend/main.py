@@ -25,6 +25,7 @@ from config import (
     is_configured, write_env,
 )
 from calculations import classify_oi_buildup
+import events
 from persistence import load_persistence, update_persistence
 from smartapi_client import live_engine, smart_client
 
@@ -694,7 +695,8 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("No broker credentials configured. Log in from the dashboard to get live data.")
 
-    tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty())]
+    tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty()),
+             asyncio.create_task(events.refresh_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -878,6 +880,12 @@ async def get_buildup_summary(index: str = "NIFTY"):
         "top_put_movers": movers["put"][:5],
         "timestamp": now_ist().isoformat(),
     }
+
+
+@app.get("/api/events")
+async def get_events(days: int = 7):
+    """Market holidays, India macro and high-impact global events for the next few days."""
+    return events.upcoming_events(max(1, min(days, 14)))
 
 
 @app.get("/api/pcr-history/{index}")

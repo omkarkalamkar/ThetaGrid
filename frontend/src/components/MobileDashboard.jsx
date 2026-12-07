@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import StraddleChart from './StraddleChart'
 import PCRChart, { PCRHeader } from './PCRChart'
 import OIBuildupPanel from './OIBuildupPanel'
@@ -22,9 +21,9 @@ function Tick({ label, value, change, digits = 2 }) {
   )
 }
 
-function Section({ id, title, right, children, className = '' }) {
+function Section({ title, right, children, className = '' }) {
   return (
-    <section id={id} className={`m-section ${className}`}>
+    <section className={`m-section ${className}`}>
       {(title || right) && (
         <div className="m-section-head">
           <span className="m-section-title">{title}</span>
@@ -96,75 +95,85 @@ function LevelsTable({ n, s }) {
   )
 }
 
-const MOBILE_SECTIONS = ['m-home', 'm-levels', 'm-charts', 'm-buildup', 'm-chain']
+function Page({ children }) {
+  return <div className="m-page">{children}</div>
+}
 
+/**
+ * Mobile app: one screen per tab, no page scrolling. Charts stretch to fill the
+ * space that is left; long lists scroll inside their own card.
+ */
 export default function MobileDashboard({
-  marketData, straddleHistory, pcrHistory, optionChain, selectedIndex, onSelectIndex,
-  sessionInfo, positionsProps, onActiveSection, scrollRootRef,
+  page, marketData, straddleHistory, pcrHistory, optionChain, selectedIndex, onSelectIndex,
+  sessionInfo, positionsProps, eventsPanel,
 }) {
   const n = marketData?.nifty
   const s = marketData?.sensex
   const idx = selectedIndex
   const idxData = marketData?.[idx.toLowerCase()]
 
-  // Report which section is in view so the bottom nav can highlight it
-  useEffect(() => {
-    const root = scrollRootRef?.current
-    if (!root) return
-    const io = new IntersectionObserver((entries) => {
-      const visible = entries.filter(e => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)
-      if (visible[0]) onActiveSection(visible[0].target.id)
-    }, { root, rootMargin: '0px 0px -65% 0px', threshold: 0 })
-    MOBILE_SECTIONS.forEach(id => { const el = document.getElementById(id); if (el) io.observe(el) })
-    return () => io.disconnect()
-  }, [scrollRootRef, onActiveSection])
+  if (page === 'levels') return (
+    <Page>
+      <Section title="Key Levels">
+        <LevelsTable n={n} s={s} />
+      </Section>
+      <Section
+        className="m-fill"
+        title={<>PCR (OI)<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></>}
+        right={<PCRHeader history={pcrHistory} marketData={marketData} />}
+      >
+        <div className="m-fill-body"><PCRChart history={pcrHistory} /></div>
+      </Section>
+    </Page>
+  )
 
+  if (page === 'charts') return (
+    <Page>
+      {['NIFTY', 'SENSEX'].map(i => (
+        <Section
+          key={i}
+          className="m-fill"
+          title={<>{i} Straddle<SessionTag date={sessionInfo.straddle[i]} /></>}
+          right={<span className="m-big-num">{marketData?.[i.toLowerCase()]?.straddle_premium ? num(marketData[i.toLowerCase()].straddle_premium, 1) : '—'}</span>}
+        >
+          <div className="m-fill-body"><StraddleChart data={straddleHistory[i]} index={i} watermark={false} /></div>
+        </Section>
+      ))}
+    </Page>
+  )
+
+  if (page === 'oi') return (
+    <Page>
+      <div className="m-page-switch"><IndexSwitch value={idx} onChange={onSelectIndex} /></div>
+      <Section className="m-fill m-fill-lg" title="OI Buildup · since open">
+        <div className="m-fill-body"><OIBuildupPanel index={idx} /></div>
+      </Section>
+      <Section className="m-fill" title="OI by strike">
+        <div className="m-fill-body"><OIHeatmap chain={optionChain[idx]} atmStrike={idxData?.atm_strike} /></div>
+      </Section>
+    </Page>
+  )
+
+  if (page === 'events') return (
+    <Page>
+      <Section className="m-fill m-scroll" title="Next 7 days">
+        {eventsPanel}
+      </Section>
+    </Page>
+  )
+
+  // Home
   return (
-    <div className="m-dash">
-      {/* Market strip */}
-      <section id="m-home" className="m-section m-ticks">
+    <Page>
+      <section className="m-section m-ticks">
         <Tick label="NIFTY" value={n?.spot} change={n?.change} />
         <Tick label="SENSEX" value={s?.spot} change={s?.change} />
         <Tick label="VIX" value={marketData?.vix?.value} change={marketData?.vix?.change} />
         <Tick label={marketData?.gift_nifty?.stale ? 'GIFT (old)' : 'GIFT'} value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} />
       </section>
-
-      <div className="m-positions">
+      <div className="m-positions m-fill m-scroll">
         <Positions {...positionsProps} />
       </div>
-
-      <Section id="m-levels" title="Key Levels">
-        <LevelsTable n={n} s={s} />
-      </Section>
-
-      <Section
-        id="m-charts"
-        title={<>{idx} Straddle<SessionTag date={sessionInfo.straddle[idx]} /></>}
-        right={<IndexSwitch value={idx} onChange={onSelectIndex} />}
-      >
-        <div style={{ height: '210px' }}>
-          <StraddleChart data={straddleHistory[idx]} index={idx} watermark={false} />
-        </div>
-      </Section>
-
-      <Section
-        title={<>PCR (OI)<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></>}
-        right={<PCRHeader history={pcrHistory} marketData={marketData} />}
-      >
-        <div style={{ height: '190px' }}>
-          <PCRChart history={pcrHistory} />
-        </div>
-      </Section>
-
-      <Section id="m-buildup" title={`${idx} OI Buildup`} right={<IndexSwitch value={idx} onChange={onSelectIndex} />}>
-        <OIBuildupPanel index={idx} />
-      </Section>
-
-      <Section id="m-chain" title={`${idx} OI Heatmap`} right={<IndexSwitch value={idx} onChange={onSelectIndex} />}>
-        <div style={{ height: '420px' }}>
-          <OIHeatmap chain={optionChain[idx]} atmStrike={idxData?.atm_strike} />
-        </div>
-      </Section>
-    </div>
+    </Page>
   )
 }
