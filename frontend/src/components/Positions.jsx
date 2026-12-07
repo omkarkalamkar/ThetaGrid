@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { adminFetch, AuthError, getAdminToken, clearAdminToken } from '../api'
 import AdminTokenForm from './AdminTokenForm'
+import Flash from './Flash'
 
 // Angel One returns `netqty` in units (e.g. -75 for one short NIFTY lot),
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
@@ -30,7 +31,7 @@ function DecayCell({ pos }) {
   )
 }
 
-export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired }) {
+export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired, liveLtp }) {
   const [positions, setPositions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -65,16 +66,26 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
     return () => clearInterval(interval)
   }, [isConfigured, hasToken, fetchPositions])
 
+  // Between REST refreshes, move LTP and P&L with the live feed:
+  // P&L changes by qty × (live LTP − LTP Angel last reported)
+  const livePositions = useMemo(() => positions.map(pos => {
+    const live = liveLtp?.[pos.symboltoken]
+    const qty = qtyOf(pos)
+    const restLtp = parseFloat(pos.ltp || 0)
+    if (!live || qty === 0 || !restLtp) return pos
+    return { ...pos, ltp: live, pnl: parseFloat(pos.pnl || 0) + qty * (live - restLtp) }
+  }), [positions, liveLtp])
+
   // Active (qty != 0) first, closed last
   const sortedPositions = useMemo(() => {
-    return [...positions].sort((a, b) => {
+    return [...livePositions].sort((a, b) => {
       const aActive = qtyOf(a) !== 0
       const bActive = qtyOf(b) !== 0
       if (aActive && !bActive) return -1
       if (!aActive && bActive) return 1
       return 0
     })
-  }, [positions])
+  }, [livePositions])
 
   const totalPnL = sortedPositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
 
@@ -279,11 +290,11 @@ function PositionRow({ pos }) {
         </div>
         <div className="pos-meta">
           <span className={`pos-side ${side.toLowerCase()}`}>{side}{qty !== 0 && ` ${Math.abs(qty).toLocaleString('en-IN')}`}</span>
-          <span>{avg.toFixed(2)} → <b>{ltp.toFixed(2)}</b></span>
+          <span>{avg.toFixed(2)} → <Flash as="b" value={ltp}>{ltp.toFixed(2)}</Flash></span>
         </div>
       </div>
       <div className="pos-row-right">
-        <div className={`pos-row-pnl ${pnl > 0 ? 'up' : pnl < 0 ? 'down' : ''}`}>{pnl > 0 ? '+' : pnl < 0 ? '-' : ''}₹{Math.abs(pnl).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+        <Flash as="div" value={Math.round(pnl)} className={`pos-row-pnl ${pnl > 0 ? 'up' : pnl < 0 ? 'down' : ''}`}>{pnl > 0 ? '+' : pnl < 0 ? '-' : ''}₹{Math.abs(pnl).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</Flash>
         <DecayCell pos={pos} />
       </div>
     </div>

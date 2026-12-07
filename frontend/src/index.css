@@ -1445,3 +1445,10 @@ body::before {
 .ev-note { font-size: 10.5px; font-weight: 600; }
 .ev-empty { padding: 28px 0; text-align: center; color: #94a3b8; font-size: 13px; }
 .ev-foot { font-size: 10px; color: #9ca3af; text-align: center; padding-top: 4px; }
+
+/* ── Live tick flash ── */
+.flash-up, .flash-down { border-radius: 3px; }
+.flash-up { animation: tickUp 0.8s ease-out; }
+.flash-down { animation: tickDown 0.8s ease-out; }
+@keyframes tickUp { from { background-color: rgba(16, 185, 129, 0.28); } to { background-color: transparent; } }
+@keyframes tickDown { from { background-color: rgba(239, 68, 68, 0.25); } to { background-color: transparent; } }

@@ -670,7 +670,57 @@ async def broadcast_loop():
         except Exception as e:
             logger.exception(f"Broadcast error: {e}")
 
-        await asyncio.sleep(1)
+        # Between full snapshots, push only what moves tick by tick (4x a second)
+        for _ in range(TICKS_PER_SNAPSHOT - 1):
+            await asyncio.sleep(1 / TICKS_PER_SNAPSHOT)
+            await send_tick()
+        await asyncio.sleep(1 / TICKS_PER_SNAPSHOT)
+
+
+TICKS_PER_SNAPSHOT = 4
+_last_tick_payload: Optional[str] = None
+
+
+def build_tick() -> Optional[Dict[str, Any]]:
+    """Spot, VIX and the LTP of every open position token, straight from the live feed."""
+    if not (is_configured() and smart_client.authenticated):
+        return None
+    lp = live_engine.live_prices
+    tick: Dict[str, Any] = {"type": "tick"}
+    for index, cfg in INDEX_CONFIG.items():
+        spot = lp.get(cfg["token"])
+        if spot:
+            prev = live_engine.prev_close.get(cfg["token"]) or market_state[index.lower()].get("prev_close")
+            tick[index.lower()] = {"spot": spot, **change_fields(spot, prev)}
+    vix = lp.get(VIX_TOKEN)
+    if vix:
+        prev = live_engine.prev_close.get(VIX_TOKEN) or market_state["vix"].get("prev_close")
+        tick["vix"] = {"value": vix, **change_fields(vix, prev)}
+    if _positions_cache:
+        tick["ltp"] = {p["symboltoken"]: lp[p["symboltoken"]] for p in _positions_cache if p.get("symboltoken") in lp}
+    return tick
+
+
+async def send_tick():
+    global _last_tick_payload
+    if not connected_clients:
+        return
+    try:
+        tick = build_tick()
+        if not tick:
+            return
+        payload = json.dumps(tick, sort_keys=True)
+        if payload == _last_tick_payload:
+            return  # nothing moved
+        _last_tick_payload = payload
+        for ws in list(connected_clients):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                if ws in connected_clients:
+                    connected_clients.remove(ws)
+    except Exception as e:
+        logger.warning(f"Tick error: {e}")
 
 
 async def connect_broker() -> bool:
@@ -905,6 +955,20 @@ _positions_cache: Optional[list] = None
 _last_positions_fetch = 0.0
 
 
+EXCHANGE_TYPES = {"NSE": 1, "NFO": 2, "BSE": 3, "BFO": 4, "MCX": 5, "CDS": 13}
+
+
+def _stream_position_tokens(positions: list):
+    """Make sure every open position ticks on the live feed so its P&L can update live."""
+    by_exchange: Dict[int, List[str]] = {}
+    for p in positions:
+        exch = EXCHANGE_TYPES.get(p.get("exchange"))
+        if exch and p.get("symboltoken") and int(p.get("netqty") or 0) != 0:
+            by_exchange.setdefault(exch, []).append(p["symboltoken"])
+    for exch, tokens in by_exchange.items():
+        live_engine.ensure_subscribed(exch, tokens)
+
+
 def _reset_positions_cache():
     global _positions_cache, _last_positions_fetch
     _positions_cache, _last_positions_fetch = None, 0.0
@@ -930,6 +994,7 @@ async def get_positions(_: bool = Depends(require_admin)):
         if resp and (resp.get("status") or resp.get("success")):
             _positions_cache = resp.get("data") or []
             _last_positions_fetch = time.time()
+            _stream_position_tokens(_positions_cache)
             return {"status": "success", "data": _positions_cache, "cached": False}
         msg = resp.get("message", "Unknown error") if resp else "Empty response"
         return {"status": "error", "message": msg, "data": []}

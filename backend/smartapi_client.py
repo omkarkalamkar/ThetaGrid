@@ -238,6 +238,8 @@ class LiveDataEngine:
         self.last_tick_time = time.time()
         self._generation = 0
         self._lock = threading.RLock()
+        # Extra tokens (e.g. open positions outside the nearest expiry), LTP mode
+        self._extra: Dict[int, set] = {}
 
     # --- callbacks (bound to a generation) ---
     def _make_callbacks(self, gen: int):
@@ -341,6 +343,16 @@ class LiveDataEngine:
         except Exception as e:
             logger.error(f"Subscription error: {e}")
 
+    def ensure_subscribed(self, exchange_type: int, tokens: List[str]):
+        """Stream LTP for tokens that are not already ticking; remembered across reconnects."""
+        known = self._extra.setdefault(exchange_type, set())
+        new = [t for t in tokens if t and t not in known and t not in self.live_prices]
+        if not new:
+            return
+        known.update(new)
+        if self.is_connected:
+            self.subscribe(exchange_type, new, mode=1)
+
     def _subscribe_all(self):
         logger.info("Subscribing to live tokens...")
         # Indices in Quote mode (2) so we also get the exchange's previous close
@@ -356,6 +368,10 @@ class LiveDataEngine:
             for chunk in chunks(tokens, 50):
                 self.subscribe(exch, chunk, mode=3)
                 time.sleep(0.1)
+
+        for exch, toks in self._extra.items():
+            if toks:
+                self.subscribe(exch, list(toks), mode=1)
 
 
 # Singleton instances

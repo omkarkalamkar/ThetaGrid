@@ -4,6 +4,7 @@ import OIBuildupPanel from './OIBuildupPanel'
 import OIHeatmap from './OIHeatmap'
 import Positions from './Positions'
 import SessionTag from './SessionTag'
+import Flash from './Flash'
 
 // ── Formatting ──
 const num = (v, d = 0) => (v == null || Number.isNaN(v) ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }))
@@ -15,7 +16,7 @@ function Tick({ label, value, change, digits = 2 }) {
   return (
     <div className="m-tick">
       <div className="m-tick-label">{label}</div>
-      <div className="m-tick-value">{num(value, digits)}</div>
+      <Flash as="div" value={value} className="m-tick-value">{num(value, digits)}</Flash>
       <div className="m-tick-change" style={{ color: upDown(change) }}>{pct(change) || '—'}</div>
     </div>
   )

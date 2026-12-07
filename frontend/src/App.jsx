@@ -30,6 +30,7 @@ const MOBILE_NAV = [
 
 function App() {
   const [marketData, setMarketData] = useState(null)
+  const [liveLtp, setLiveLtp] = useState({}) // token -> LTP from the fast tick, for live position P&L
   const [straddleHistory, setStraddleHistory] = useState({ NIFTY: [], SENSEX: [] })
   const [pcrHistory, setPcrHistory] = useState({ NIFTY: [], SENSEX: [] })
   const [optionChain, setOptionChain] = useState({ NIFTY: [], SENSEX: [] })
@@ -41,6 +42,7 @@ function App() {
   const [showLoginModal, setShowLoginModal] = useState(false)
   const [mobileView, setMobileView] = useState('home') // mobile tab: home, levels, charts, oi, events
   const wsRef = useRef(null)
+  const lastMessageAt = useRef(0)
   const reconnectTimer = useRef(null)
   // Per chart/index: undefined = not loaded, 'YYYY-MM-DD' = showing that past session, null = today
   const sessionRef = useRef({ straddle: {}, pcr: {} })
@@ -104,13 +106,28 @@ function App() {
     const ws = new WebSocket(WS_URL)
 
     ws.onopen = () => {
+      lastMessageAt.current = Date.now()
       setConnected(true)
       console.log('[ThetaGrid] WebSocket connected')
     }
 
     ws.onmessage = (event) => {
+      lastMessageAt.current = Date.now()
       try {
         const data = JSON.parse(event.data)
+
+        // Fast tick between full snapshots: just prices, merged into the last snapshot
+        if (data.type === 'tick') {
+          setMarketData(prev => prev && {
+            ...prev,
+            nifty: data.nifty ? { ...prev.nifty, ...data.nifty } : prev.nifty,
+            sensex: data.sensex ? { ...prev.sensex, ...data.sensex } : prev.sensex,
+            vix: data.vix ? { ...prev.vix, ...data.vix } : prev.vix,
+          })
+          if (data.ltp) setLiveLtp(data.ltp)
+          return
+        }
+
         setMarketData(data)
         setIsDemo(data.demo_mode || false)
 
@@ -214,7 +231,8 @@ function App() {
     ws.onclose = () => {
       setConnected(false)
       console.log('[ThetaGrid] WebSocket disconnected. Reconnecting...')
-      reconnectTimer.current = setTimeout(connectWebSocket, 3000)
+      clearTimeout(reconnectTimer.current)
+      reconnectTimer.current = setTimeout(connectWebSocket, 1500)
     }
 
     ws.onerror = (err) => {
@@ -299,6 +317,36 @@ function App() {
       }
     }
   }, [connectWebSocket, fetchOptionChain, fetchStraddleHistory, fetchPcrHistory])
+
+  // Watchdog: the server sends something every second. If nothing has arrived for a
+  // few seconds (phone woke from sleep, network switched), the socket is dead even if
+  // the browser still calls it open: drop it and connect a fresh one.
+  useEffect(() => {
+    const STALE_MS = 5000
+    const reconnectIfStale = () => {
+      const ws = wsRef.current
+      if (!ws || ws.readyState === WebSocket.CONNECTING) return
+      if (Date.now() - lastMessageAt.current < STALE_MS) return
+      console.log('[ThetaGrid] No data for a while, reconnecting')
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      try { ws.close() } catch { /* already gone */ }
+      wsRef.current = null
+      setConnected(false)
+      clearTimeout(reconnectTimer.current)
+      connectWebSocket()
+    }
+    const id = setInterval(reconnectIfStale, 2000)
+    const onVisible = () => { if (document.visibilityState === 'visible') reconnectIfStale() }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', reconnectIfStale)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', reconnectIfStale)
+    }
+  }, [connectWebSocket])
 
   const idxData = marketData?.[selectedIndex.toLowerCase()]
 
@@ -435,6 +483,7 @@ function App() {
                 onLoginClick={() => setShowLoginModal(true)} 
                 onLoggedOut={refreshStatus}
                 adminRequired={adminRequired}
+                liveLtp={liveLtp}
               />
             </div>
 
@@ -458,6 +507,7 @@ function App() {
               onLoginClick: () => setShowLoginModal(true),
               onLoggedOut: refreshStatus,
               adminRequired,
+              liveLtp,
             }}
           />
         </div>
