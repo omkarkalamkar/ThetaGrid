@@ -6,6 +6,7 @@ import StraddleChart from './components/StraddleChart'
 import KeyLevels from './components/KeyLevels'
 import OIHeatmap from './components/OIHeatmap'
 import Positions from './components/Positions'
+import PCRChart, { PCRHeader } from './components/PCRChart'
 import OIBuildupPanel from './components/OIBuildupPanel'
 import BrokerLoginModal from './components/BrokerLoginModal'
 import { API_URL, WS_URL } from './api'
@@ -17,6 +18,7 @@ const CHART_END = '15:40'
 function App() {
   const [marketData, setMarketData] = useState(null)
   const [straddleHistory, setStraddleHistory] = useState({ NIFTY: [], SENSEX: [] })
+  const [pcrHistory, setPcrHistory] = useState({ NIFTY: [], SENSEX: [] })
   const [optionChain, setOptionChain] = useState({ NIFTY: [], SENSEX: [] })
   const [selectedIndex, setSelectedIndex] = useState('NIFTY')
   const [connected, setConnected] = useState(false)
@@ -101,6 +103,26 @@ function App() {
           }
           return updated
         })
+
+        // Live-update today's PCR line (1 point per minute, last point follows the live value)
+        setPcrHistory(prev => {
+          const currentHM = data.timestamp.substring(0, 5)
+          if (currentHM < CHART_START || currentHM >= CHART_END) return prev
+          const updated = { ...prev }
+          for (const idx of ['NIFTY', 'SENSEX']) {
+            const snap = data[idx.toLowerCase()]
+            if (!snap || snap.pcr == null || (snap.pcr_coverage ?? 0) < 0.9) continue
+            const point = { time: data.timestamp, pcr: snap.pcr, chg_pcr: snap.chg_pcr ?? null }
+            const history = [...(prev[idx] || [])]
+            if (history.length && history[history.length - 1].time.substring(0, 5) === currentHM) {
+              history[history.length - 1] = point
+            } else {
+              history.push(point)
+            }
+            updated[idx] = history.slice(-400)
+          }
+          return updated
+        })
       } catch (e) {
         console.error('[ThetaGrid] Parse error:', e)
       }
@@ -133,6 +155,18 @@ function App() {
     }
   }, [])
 
+  const fetchPcrHistory = useCallback(async (index) => {
+    try {
+      const resp = await fetch(`${API_URL}/pcr-history/${index}`)
+      const data = await resp.json()
+      if (data.history) {
+        setPcrHistory(prev => ({ ...prev, [index]: data.history }))
+      }
+    } catch (e) {
+      console.error('[ThetaGrid] PCR history fetch error:', e)
+    }
+  }, [])
+
   // Fetch straddle history
   const fetchStraddleHistory = useCallback(async (index) => {
     try {
@@ -153,6 +187,8 @@ function App() {
     fetchOptionChain('SENSEX')
     fetchStraddleHistory('NIFTY')
     fetchStraddleHistory('SENSEX')
+    fetchPcrHistory('NIFTY')
+    fetchPcrHistory('SENSEX')
 
     // Refresh data every 30s
     const interval = setInterval(() => {
@@ -160,6 +196,8 @@ function App() {
       fetchOptionChain('SENSEX')
       fetchStraddleHistory('NIFTY')
       fetchStraddleHistory('SENSEX')
+      fetchPcrHistory('NIFTY')
+      fetchPcrHistory('SENSEX')
     }, 30000)
 
     return () => {
@@ -170,7 +208,7 @@ function App() {
         wsRef.current.close()
       }
     }
-  }, [connectWebSocket, fetchOptionChain, fetchStraddleHistory])
+  }, [connectWebSocket, fetchOptionChain, fetchStraddleHistory, fetchPcrHistory])
 
   const idxData = marketData?.[selectedIndex.toLowerCase()]
 
@@ -241,6 +279,16 @@ function App() {
                     currentPremium={marketData?.sensex?.straddle_premium}
                     index="SENSEX"
                   />
+                </div>
+              </div>
+
+              <div className="card fade-in" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                <div className="card-header" style={{ marginBottom: '2px', flexShrink: 0 }}>
+                  <span className="card-title">PCR (OI) — Today</span>
+                  <PCRHeader history={pcrHistory} marketData={marketData} />
+                </div>
+                <div style={{ flex: 1, minHeight: 0 }}>
+                  <PCRChart history={pcrHistory} />
                 </div>
               </div>
             </div>
@@ -368,6 +416,17 @@ function App() {
                     currentPremium={marketData?.sensex?.straddle_premium}
                     index="SENSEX"
                   />
+                </div>
+              </div>
+
+              {/* PCR */}
+              <div className="card" style={{ marginTop: '12px', padding: '10px', minHeight: '280px', display: 'flex', flexDirection: 'column' }}>
+                <div className="card-header" style={{ marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                  <span className="card-title">PCR (OI) — Today</span>
+                  <PCRHeader history={pcrHistory} marketData={marketData} />
+                </div>
+                <div style={{ flex: 1, minHeight: 0 }}>
+                  <PCRChart history={pcrHistory} />
                 </div>
               </div>
             </div>

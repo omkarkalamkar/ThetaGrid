@@ -31,7 +31,7 @@ const KeyLevels = memo(function KeyLevels({ niftyData, sensexData }) {
         }
       case 'pcr':
         return {
-          value: data[key]?.toString(),
+          value: Number(data[key]).toFixed(2),
           className: data[key] > 1.2 ? 'positive' : data[key] < 0.8 ? 'negative' : ''
         }
       case 'oi_support':

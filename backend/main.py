@@ -42,6 +42,8 @@ CHAIN_STRIKES = 15          # ±15 strikes around ATM
 DEFAULT_IV = 0.15           # used for chain deltas until ATM IV is known
 
 STRADDLE_FILE = "straddle_history.json"
+PCR_FILE = "pcr_history.json"
+PCR_MIN_COVERAGE = 0.9  # share of expiry tokens that must have ticked before PCR is trusted
 BASELINE_FILE = "oi_baseline.json"
 
 
@@ -120,6 +122,24 @@ def load_straddle_history() -> Dict[str, Any]:
 
 
 straddle_history = load_straddle_history()
+
+
+def load_pcr_history() -> Dict[str, Any]:
+    empty = {"date": today_str(), "NIFTY": [], "SENSEX": []}
+    if not os.path.exists(PCR_FILE):
+        return empty
+    try:
+        with open(PCR_FILE, "r") as f:
+            data = json.load(f)
+        if data.get("date") != today_str():
+            return empty
+        return {"date": data["date"], "NIFTY": data.get("NIFTY", []), "SENSEX": data.get("SENSEX", [])}
+    except Exception as e:
+        logger.error(f"Error loading PCR history: {e}")
+        return empty
+
+
+pcr_history = load_pcr_history()
 
 
 # OI baseline: {token: {"oi": int, "ltp": float}} — first value seen for each
@@ -355,7 +375,66 @@ def build_index_snapshot(index: str) -> Dict[str, Any]:
         snap["_live_premium"] = True
 
     snap.update(calculate_real_metrics(spot, chain, true_atm, t_years))
+
+    # PCR over the whole expiry replaces the ±15-strike window figure
+    expiry_pcr = compute_expiry_pcr(index)
+    if expiry_pcr:
+        snap["pcr_atm"] = snap.get("pcr")
+        snap.update(expiry_pcr)
     return snap
+
+
+def compute_expiry_pcr(index: str) -> Dict[str, Any]:
+    """
+    Put-Call Ratio across ALL strikes of the nearest expiry (every one of these
+    tokens is subscribed), so it does not jump when the ATM window shifts.
+
+    pcr      = Σ put OI / Σ call OI
+    chg_pcr  = Σ Δput OI / Σ Δcall OI since today's baseline — only meaningful
+               when both sides added OI, otherwise None.
+    """
+    global _baseline_dirty
+    options = smart_client.get_nearest_expiry_options(index)
+    if not options:
+        return {}
+    baseline = oi_baseline[index]
+    prices, ois = live_engine.live_prices, live_engine.live_oi
+
+    call_oi = put_oi = call_chg = put_chg = 0
+    ticked = total = 0
+    for opt in options:
+        token, symbol = opt.get("token"), opt.get("symbol", "")
+        side = "CE" if symbol.endswith("CE") else "PE" if symbol.endswith("PE") else None
+        if not token or not side:
+            continue
+        total += 1
+        if token in prices:
+            ticked += 1
+        oi = ois.get(token, 0)
+        base = baseline.get(token)
+        if base is None and oi > 0 and prices.get(token, 0) > 0:
+            baseline[token] = {"oi": oi, "ltp": prices[token]}
+            _baseline_dirty = True
+            base = baseline[token]
+        chg = oi - base["oi"] if base else 0
+        if side == "CE":
+            call_oi += oi
+            call_chg += chg
+        else:
+            put_oi += oi
+            put_chg += chg
+
+    if not total or call_oi <= 0:
+        return {}
+    return {
+        "pcr": round(put_oi / call_oi, 3),
+        "pcr_coverage": round(ticked / total, 3),
+        "chg_pcr": round(put_chg / call_chg, 3) if call_chg > 0 and put_chg > 0 else None,
+        "total_call_oi": call_oi,
+        "total_put_oi": put_oi,
+        "call_oi_change_day": call_chg,
+        "put_oi_change_day": put_chg,
+    }
 
 
 # ---------- GIFT Nifty scraper ----------
@@ -461,6 +540,29 @@ def offline_snapshot() -> Dict[str, Any]:
     return data
 
 
+def record_pcr_history(data: Dict[str, Any], now: datetime):
+    """One PCR point per minute during market hours, only once most expiry tokens have ticked."""
+    if pcr_history.get("date") != today_str():
+        pcr_history.update(date=today_str(), NIFTY=[], SENSEX=[])
+    if not in_history_window(now):
+        return
+    minute = now.strftime("%H:%M")
+    for index in INDEX_CONFIG:
+        snap = data.get(index.lower(), {})
+        if snap.get("pcr") is None or (snap.get("pcr_coverage") or 0) < PCR_MIN_COVERAGE:
+            continue
+        hist = pcr_history[index]
+        if hist and hist[-1]["time"][:5] == minute:
+            continue
+        hist.append({
+            "time": now.strftime("%H:%M:%S"),
+            "pcr": snap["pcr"],
+            "chg_pcr": snap.get("chg_pcr"),
+            "call_oi_change": snap.get("call_oi_change_day", 0),
+            "put_oi_change": snap.get("put_oi_change_day", 0),
+        })
+
+
 def record_straddle_history(data: Dict[str, Any], now: datetime):
     if straddle_history.get("date") != today_str():
         straddle_history.update(date=today_str(), NIFTY=[], SENSEX=[])
@@ -521,10 +623,13 @@ async def broadcast_loop():
             data["gift_nifty"] = gn
 
             record_straddle_history(data, now)
+            if not data["demo_mode"]:
+                record_pcr_history(data, now)
 
             if now.second % 15 == 0:
                 try:
                     atomic_write_json(STRADDLE_FILE, straddle_history)
+                    atomic_write_json(PCR_FILE, pcr_history)
                     global _baseline_dirty
                     if _baseline_dirty:
                         atomic_write_json(BASELINE_FILE, oi_baseline)
@@ -742,6 +847,14 @@ async def get_buildup_summary(index: str = "NIFTY"):
         "top_put_movers": put_movers[:5],
         "timestamp": now_ist().isoformat(),
     }
+
+
+@app.get("/api/pcr-history/{index}")
+async def get_pcr_history(index: str = "NIFTY"):
+    """Today's PCR (all strikes, nearest expiry), one point per minute."""
+    index = _check_index(index)
+    hist = pcr_history.get(index, []) if pcr_history.get("date") == today_str() else []
+    return {"index": index, "history": hist}
 
 
 @app.get("/api/straddle-history/{index}")
