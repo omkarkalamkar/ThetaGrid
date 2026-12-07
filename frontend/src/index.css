@@ -997,7 +997,7 @@ body::before {
     padding: 0;
     display: flex;
     flex-direction: column;
-    height: 100%;
+    min-height: 100%; /* grow with content so the nav padding below still applies */
   }
 
   /* Dashboard adjustments */
@@ -1086,6 +1086,17 @@ body::before {
   .mobile-view .key-level-block {
     min-width: 120px;
     flex: 1 1 calc(50% - 8px);
+  }
+
+  /* The range is two numbers: give it the full row so it never overflows */
+  .mobile-view .key-level-block.block-expected_range {
+    flex-basis: 100%;
+  }
+
+  /* Cards on a mobile page keep their height; the page scrolls instead */
+  .mobile-view .mobile-page > .card,
+  .mobile-view .mobile-page > div {
+    flex-shrink: 0;
   }
 
   /* Mobile tab switcher */

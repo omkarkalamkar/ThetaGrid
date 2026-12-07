@@ -474,6 +474,17 @@ function App() {
               <div className="card" style={{ padding: '10px', marginBottom: '12px' }}>
                 <KeyLevels niftyData={marketData?.nifty} sensexData={marketData?.sensex} />
               </div>
+
+              {/* PCR */}
+              <div className="card" style={{ padding: '10px', height: '320px', display: 'flex', flexDirection: 'column' }}>
+                <div className="card-header" style={{ marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                  <span className="card-title">{sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX ? 'PCR (OI)' : 'PCR (OI) — Today'}<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></span>
+                  <PCRHeader history={pcrHistory} marketData={marketData} />
+                </div>
+                <div style={{ flex: 1, minHeight: 0 }}>
+                  <PCRChart history={pcrHistory} />
+                </div>
+              </div>
             </div>
           )}
 
@@ -520,16 +531,6 @@ function App() {
                 </div>
               </div>
 
-              {/* PCR */}
-              <div className="card" style={{ marginTop: '12px', padding: '10px', minHeight: '280px', display: 'flex', flexDirection: 'column' }}>
-                <div className="card-header" style={{ marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
-                  <span className="card-title">{sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX ? 'PCR (OI)' : 'PCR (OI) — Today'}<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></span>
-                  <PCRHeader history={pcrHistory} marketData={marketData} />
-                </div>
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  <PCRChart history={pcrHistory} />
-                </div>
-              </div>
             </div>
           )}
 

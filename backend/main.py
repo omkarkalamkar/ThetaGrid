@@ -40,6 +40,9 @@ INDEX_CONFIG = {
 VIX_TOKEN = "99926017"
 CHAIN_STRIKES = 15          # ±15 strikes around ATM
 DEFAULT_IV = 0.15           # used for chain deltas until ATM IV is known
+# Buildup noise filter: a strike is classified only when both moves are meaningful
+BUILDUP_OI_MIN_PCT = 0.02     # OI must change by 2% of the day's opening OI...
+BUILDUP_PRICE_MIN_PCT = 0.01  # ...and the premium by 1% (at least 0.05)
 
 STRADDLE_FILE = "straddle_history.json"
 PCR_FILE = "pcr_history.json"
@@ -276,8 +279,13 @@ def generate_live_option_chain(index: str, spot: float, t_years: float, iv: floa
                 base = baseline[token]
             if base:
                 oi_chg = oi - base["oi"]
+                price_chg = ltp - base["ltp"]
                 row[f"{side}_oi_change"] = oi_chg
-                row[f"{side}_buildup"] = classify_oi_buildup(ltp - base["ltp"], oi_chg)
+                row[f"{side}_price_change"] = round(price_chg, 2)
+                # Tiny wiggles (a few lots, a few paise) are noise, not positioning
+                meaningful = (abs(oi_chg) >= base["oi"] * BUILDUP_OI_MIN_PCT
+                              and abs(price_chg) >= max(base["ltp"] * BUILDUP_PRICE_MIN_PCT, 0.05))
+                row[f"{side}_buildup"] = classify_oi_buildup(price_chg, oi_chg) if meaningful else "Neutral"
             else:
                 row[f"{side}_oi_change"] = 0
                 row[f"{side}_buildup"] = "Neutral"
@@ -807,52 +815,67 @@ async def get_option_chain(index: str = "NIFTY"):
 @app.get("/api/buildup/{index}")
 async def get_buildup_summary(index: str = "NIFTY"):
     """
-    Aggregate OI buildup for an index. Option-seller view: only OTM strikes
-    count (calls above ATM, puts below ATM) — for counts, totals and top movers alike.
+    OI buildup since the open, seller view. Calls from ATM upward and puts from ATM
+    downward (the side sellers write); ATM counts on both sides.
+    Everything is weighted by the size of the OI change, not by the number of strikes,
+    so one strike with +50 lakh outweighs ten far strikes with a few lots each.
     """
     index = _check_index(index)
     chain = global_chains.get(index, [])
     atm = market_state.get(index.lower(), {}).get("atm_strike")
 
     kinds = ("Long Buildup", "Short Buildup", "Long Unwinding", "Short Covering", "Neutral")
-    call_counts = dict.fromkeys(kinds, 0)
-    put_counts = dict.fromkeys(kinds, 0)
-    total_call_chg = total_put_chg = 0
-    call_movers, put_movers = [], []
+    flow = {"call": dict.fromkeys(kinds, 0), "put": dict.fromkeys(kinds, 0)}
+    counts = {"call": dict.fromkeys(kinds, 0), "put": dict.fromkeys(kinds, 0)}
+    totals = {"call": 0, "put": 0}
+    movers = {"call": [], "put": []}
 
     for row in chain:
         strike = row["strike"]
-        if not atm or strike > atm:
-            cb, chg = row.get("call_buildup", "Neutral"), row.get("call_oi_change", 0)
-            call_counts[cb] += 1
-            total_call_chg += chg
+        for side, in_range in (("call", not atm or strike >= atm), ("put", not atm or strike <= atm)):
+            if not in_range:
+                continue
+            kind, chg = row.get(f"{side}_buildup", "Neutral"), row.get(f"{side}_oi_change", 0)
+            counts[side][kind] += 1
+            flow[side][kind] += abs(chg)
+            totals[side] += chg
             if chg:
-                call_movers.append({"strike": strike, "oi_change": chg, "buildup": cb})
-        if not atm or strike < atm:
-            pb, chg = row.get("put_buildup", "Neutral"), row.get("put_oi_change", 0)
-            put_counts[pb] += 1
-            total_put_chg += chg
-            if chg:
-                put_movers.append({"strike": strike, "oi_change": chg, "buildup": pb})
+                movers[side].append({
+                    "strike": strike, "oi_change": chg, "buildup": kind,
+                    "oi": row.get(f"{side}_oi", 0), "price_change": row.get(f"{side}_price_change", 0),
+                })
 
-    call_movers.sort(key=lambda m: abs(m["oi_change"]), reverse=True)
-    put_movers.sort(key=lambda m: abs(m["oi_change"]), reverse=True)
+    for side in movers:
+        movers[side].sort(key=lambda m: abs(m["oi_change"]), reverse=True)
 
-    # Calls: short buildup / long unwinding = bearish. Puts: short buildup / long unwinding = bullish.
-    bearish = call_counts["Short Buildup"] + call_counts["Long Unwinding"] + put_counts["Long Buildup"] + put_counts["Short Covering"]
-    bullish = call_counts["Long Buildup"] + call_counts["Short Covering"] + put_counts["Short Buildup"] + put_counts["Long Unwinding"]
-    sentiment = "Bullish" if bullish > bearish else "Bearish" if bearish > bullish else "Neutral"
+    c, p = flow["call"], flow["put"]
+    # Calls: writing / long exit = bearish. Puts: writing / long exit = bullish.
+    bearish = c["Short Buildup"] + c["Long Unwinding"] + p["Long Buildup"] + p["Short Covering"]
+    bullish = c["Long Buildup"] + c["Short Covering"] + p["Short Buildup"] + p["Long Unwinding"]
+    total = bullish + bearish
+    bull_share = bullish / total if total else 0.5
+    sentiment = "Bullish" if bull_share >= 0.55 else "Bearish" if bull_share <= 0.45 else "Neutral"
+
+    # Net writing = OI added by writers minus OI they bought back
+    call_writing = c["Short Buildup"] - c["Short Covering"]
+    put_writing = p["Short Buildup"] - p["Short Covering"]
 
     return {
         "index": index,
+        "atm_strike": atm,
         "has_baseline": len(oi_baseline.get(index, {})) > 0,
         "sentiment": sentiment,
-        "total_call_oi_change": total_call_chg,
-        "total_put_oi_change": total_put_chg,
-        "call_counts": call_counts,
-        "put_counts": put_counts,
-        "top_call_movers": call_movers[:5],
-        "top_put_movers": put_movers[:5],
+        "bull_share": round(bull_share, 3),
+        "call_writing": call_writing,
+        "put_writing": put_writing,
+        "call_flow": flow["call"],
+        "put_flow": flow["put"],
+        "total_call_oi_change": totals["call"],
+        "total_put_oi_change": totals["put"],
+        "call_counts": counts["call"],
+        "put_counts": counts["put"],
+        "top_call_movers": movers["call"][:5],
+        "top_put_movers": movers["put"][:5],
         "timestamp": now_ist().isoformat(),
     }
 
