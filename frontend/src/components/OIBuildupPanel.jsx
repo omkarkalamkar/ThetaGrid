@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, memo } from 'react'
-
-const API_URL = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : 'http://localhost:8000/api'
+import { API_URL } from '../api'
 
 const BUILDUP_COLORS = {
   'Long Buildup':   '#16a34a',

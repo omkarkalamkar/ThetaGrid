@@ -5,15 +5,14 @@ import SpotCard from './components/SpotCard'
 import StraddleChart from './components/StraddleChart'
 import KeyLevels from './components/KeyLevels'
 import OIHeatmap from './components/OIHeatmap'
-import IVGauge from './components/IVGauge'
-import GreeksPanel from './components/GreeksPanel'
-import OptionChain from './components/OptionChain'
 import Positions from './components/Positions'
 import OIBuildupPanel from './components/OIBuildupPanel'
 import BrokerLoginModal from './components/BrokerLoginModal'
+import { API_URL, WS_URL } from './api'
 
-const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8000/ws'
-const API_URL = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : 'http://localhost:8000/api'
+// Straddle chart window (IST, from the backend timestamp) — matches the backend's history window
+const CHART_START = '09:15'
+const CHART_END = '15:40'
 
 function App() {
   const [marketData, setMarketData] = useState(null)
@@ -28,12 +27,14 @@ function App() {
   const wsRef = useRef(null)
   const reconnectTimer = useRef(null)
 
-  useEffect(() => {
+  const refreshStatus = useCallback(() => {
     fetch(`${API_URL}/status`)
       .then(r => r.json())
       .then(d => setIsConfigured(d.is_configured))
       .catch(console.error)
   }, [])
+
+  useEffect(() => { refreshStatus() }, [refreshStatus])
 
   const connectWebSocket = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return
@@ -57,9 +58,8 @@ function App() {
           for (const idx of ['NIFTY', 'SENSEX']) {
             const idxLower = idx.toLowerCase()
             if (data[idxLower]) {
-              // Only record if this premium is from live data
-              // TEMPORARILY DISABLED for weekend testing
-              // if (!data[`_${idxLower}_live_premium`]) continue
+              // Only chart premiums that came from live option ticks
+              if (!data[idxLower]._live_premium) continue
 
               const premium = data[idxLower].straddle_premium
               // Reject obviously glitched values
@@ -68,9 +68,8 @@ function App() {
 
               const currentHM = data.timestamp.substring(0, 5)
               
-              // Ensure we only plot intraday chart during standard market hours
-              // TEMPORARILY DISABLED for weekend testing
-              // if (currentHM < '09:15' || currentHM > '15:30') continue
+              // Only plot during market hours
+              if (currentHM < CHART_START || currentHM >= CHART_END) continue
 
               const newPoint = {
                 time: data.timestamp,
@@ -165,15 +164,18 @@ function App() {
     return () => {
       clearInterval(interval)
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
-      if (wsRef.current) wsRef.current.close()
+      if (wsRef.current) {
+        wsRef.current.onclose = null // don't schedule a reconnect after unmount
+        wsRef.current.close()
+      }
     }
-  }, [connectWebSocket, fetchOptionChain])
+  }, [connectWebSocket, fetchOptionChain, fetchStraddleHistory])
 
   const idxData = marketData?.[selectedIndex.toLowerCase()]
 
   return (
     <div className="app">
-      <BrokerLoginModal isOpen={showLoginModal} onClose={() => setShowLoginModal(false)} />
+      <BrokerLoginModal isOpen={showLoginModal} onClose={() => setShowLoginModal(false)} onConnected={refreshStatus} />
       
       <TopBar 
         connected={connected} 
@@ -189,7 +191,7 @@ function App() {
             <SpotCard label="NIFTY 50" value={marketData?.nifty?.spot} change={marketData?.nifty?.change} pointsChange={marketData?.nifty?.points_change} delay={1} />
             <SpotCard label="SENSEX" value={marketData?.sensex?.spot} change={marketData?.sensex?.change} pointsChange={marketData?.sensex?.points_change} delay={2} />
             <SpotCard label="INDIA VIX" value={marketData?.vix?.value} change={marketData?.vix?.change} pointsChange={marketData?.vix?.points_change} suffix="" delay={3} />
-            <SpotCard label="GIFT NIFTY" value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} pointsChange={marketData?.gift_nifty?.points_change} delay={4} />
+            <SpotCard label={marketData?.gift_nifty?.stale ? "GIFT NIFTY (stale)" : "GIFT NIFTY"} value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} pointsChange={marketData?.gift_nifty?.points_change} delay={4} />
             <SpotCard label="DTE" niftyDte={marketData?.nifty?.dte} sensexDte={marketData?.sensex?.dte} isDte delay={5} />
           </div>
 
@@ -283,8 +285,7 @@ function App() {
               <Positions 
                 isConfigured={isConfigured} 
                 onLoginClick={() => setShowLoginModal(true)} 
-                marketData={marketData}
-                optionChain={optionChain}
+                onLoggedOut={refreshStatus}
               />
             </div>
 
@@ -302,15 +303,14 @@ function App() {
                 <SpotCard label="NIFTY 50" value={marketData?.nifty?.spot} change={marketData?.nifty?.change} pointsChange={marketData?.nifty?.points_change} delay={1} />
                 <SpotCard label="SENSEX" value={marketData?.sensex?.spot} change={marketData?.sensex?.change} pointsChange={marketData?.sensex?.points_change} delay={2} />
                 <SpotCard label="INDIA VIX" value={marketData?.vix?.value} change={marketData?.vix?.change} pointsChange={marketData?.vix?.points_change} suffix="" delay={3} />
-                <SpotCard label="GIFT NIFTY" value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} pointsChange={marketData?.gift_nifty?.points_change} delay={4} />
+                <SpotCard label={marketData?.gift_nifty?.stale ? "GIFT NIFTY (stale)" : "GIFT NIFTY"} value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} pointsChange={marketData?.gift_nifty?.points_change} delay={4} />
               </div>
 
               {/* Positions - Visible without scrolling */}
               <Positions 
                 isConfigured={isConfigured} 
                 onLoginClick={() => setShowLoginModal(true)} 
-                marketData={marketData}
-                optionChain={optionChain}
+                onLoggedOut={refreshStatus}
               />
             </div>
           )}

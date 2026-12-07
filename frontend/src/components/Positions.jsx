@@ -1,117 +1,85 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
+import { adminFetch, AuthError, getAdminToken, clearAdminToken } from '../api'
+import AdminTokenForm from './AdminTokenForm'
 
-export default function Positions({ isConfigured, onLoginClick, marketData, optionChain }) {
+// Angel One returns `netqty` in units (e.g. -75 for one short NIFTY lot),
+// so value = price × |netqty|. Multiplying by lot size again overstates it.
+const qtyOf = (pos) => parseInt(pos.netqty || 0, 10)
+
+export default function Positions({ isConfigured, onLoginClick, onLoggedOut }) {
   const [positions, setPositions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [hasToken, setHasToken] = useState(!!getAdminToken())
+
+  const fetchPositions = useCallback(async () => {
+    setIsRefreshing(true)
+    try {
+      const data = await adminFetch('/positions')
+      if (data.status === 'success') {
+        setPositions(data.data || [])
+        setError(null)
+      } else {
+        setError(data.message || 'Failed to fetch positions')
+      }
+    } catch (err) {
+      if (err instanceof AuthError) setHasToken(false)
+      setError(err.message)
+    } finally {
+      setLoading(false)
+      setIsRefreshing(false)
+    }
+  }, [])
 
   useEffect(() => {
-    const fetchPositions = async () => {
-      setIsRefreshing(true)
-      try {
-        const apiUrl = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : 'http://127.0.0.1:8000/api';
-        const res = await fetch(`${apiUrl}/positions`)
-        const data = await res.json()
-        if (data.status === 'success') {
-          setPositions(data.data || [])
-          setError(null)
-        } else {
-          setError(data.message || 'Failed to fetch positions')
-        }
-      } catch (err) {
-        setError(err.message)
-      } finally {
-        setLoading(false)
-        setIsRefreshing(false)
-      }
-    }
+    if (!isConfigured || !hasToken) return
+    fetchPositions()
+    const interval = setInterval(fetchPositions, 3000)
+    return () => clearInterval(interval)
+  }, [isConfigured, hasToken, fetchPositions])
 
-    if (isConfigured) {
-      fetchPositions()
-      const interval = setInterval(fetchPositions, 3000)
-      return () => clearInterval(interval)
-    }
-  }, [isConfigured])
-
-  // Sort positions: active (qty != 0) first, closed (qty == 0) last
+  // Active (qty != 0) first, closed last
   const sortedPositions = useMemo(() => {
     return [...positions].sort((a, b) => {
-      const aActive = parseInt(a.netqty || 0) !== 0
-      const bActive = parseInt(b.netqty || 0) !== 0
+      const aActive = qtyOf(a) !== 0
+      const bActive = qtyOf(b) !== 0
       if (aActive && !bActive) return -1
       if (!aActive && bActive) return 1
       return 0
     })
   }, [positions])
 
-  // Compute Delta & Exposure
-  const enrichedPositions = useMemo(() => {
-    return sortedPositions.map(pos => {
-      let delta = 0;
-      let exposure = 0;
-      const qty = parseInt(pos.netqty || 0);
-      
-      if (qty !== 0 && pos.strikeprice && pos.optiontype) {
-        const strike = parseFloat(pos.strikeprice);
-        const type = pos.optiontype.toUpperCase();
-        const symbol = pos.symbolname ? pos.symbolname.toUpperCase() : '';
-        
-        if (symbol && optionChain && Array.isArray(optionChain[symbol])) {
-          const row = optionChain[symbol].find(r => parseFloat(r.strike) === strike);
-          const spot = marketData?.[symbol.toLowerCase()]?.spot || 0;
-          
-          let greekDelta = 0;
-          if (row) {
-            greekDelta = type === 'CE' ? row.call_delta : (type === 'PE' ? row.put_delta : 0);
-          } else if (spot > 0) {
-            // Fallback approximation if option is from a different expiry or not in chain
-            if (type === 'CE') {
-              greekDelta = strike < spot - 200 ? 1.0 : strike > spot + 200 ? 0.0 : 0.5;
-            } else if (type === 'PE') {
-              greekDelta = strike > spot + 200 ? -1.0 : strike < spot - 200 ? 0.0 : -0.5;
-            }
-          }
-          
-          if (typeof greekDelta === 'number') {
-            delta = greekDelta * qty;
-            exposure = delta * spot;
-          }
-        }
-      }
-      return { ...pos, delta, exposure };
-    });
-  }, [sortedPositions, optionChain, marketData]);
+  const totalPnL = sortedPositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
 
-  const totalPnL = enrichedPositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
-  
-  // Calculate overall Market Value (current value if we exit all positions now)
-  const totalMarketValue = enrichedPositions.reduce((acc, pos) => {
-    const qty = parseInt(pos.netqty || 0)
-    if (qty === 0) return acc
-    const ltp = parseFloat(pos.ltp || 0)
-    const lotSize = parseInt(pos.lotsize || 25) // Default to 25 for NIFTY
-    return acc + (ltp * Math.abs(qty) * lotSize)
+  // Current value of open legs if exited now (premium × units)
+  const totalMarketValue = sortedPositions.reduce((acc, pos) => {
+    const qty = qtyOf(pos)
+    return qty === 0 ? acc : acc + parseFloat(pos.ltp || 0) * Math.abs(qty)
   }, 0)
-  
-  // Calculate Net Value (invested amount = avg price × lot size × qty)
-  const netValue = enrichedPositions.reduce((acc, pos) => {
-    const qty = parseInt(pos.netqty || 0)
-    if (qty === 0) return acc
-    const avgPrice = parseFloat(pos.netprice || 0)
-    const lotSize = parseInt(pos.lotsize || 25) // Default to 25 for NIFTY
-    return acc + (avgPrice * Math.abs(qty) * lotSize)
+
+  // Premium paid/collected on open legs at average price (premium × units)
+  const netValue = sortedPositions.reduce((acc, pos) => {
+    const qty = qtyOf(pos)
+    return qty === 0 ? acc : acc + parseFloat(pos.netprice || 0) * Math.abs(qty)
   }, 0)
 
   const handleLogout = async () => {
+    if (!window.confirm('Disconnect Angel One and remove the saved broker credentials from the server?')) return
     try {
-      const apiUrl = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : 'http://127.0.0.1:8000/api';
-      await fetch(`${apiUrl}/broker/logout`, { method: 'POST' })
-      // The backend will restart and the frontend will detect isConfigured=false shortly.
-      window.location.reload()
+      await adminFetch('/broker/logout', { method: 'POST' })
+      setPositions([])
+      onLoggedOut?.()
     } catch (e) {
-      console.error(e)
+      if (e instanceof AuthError) setHasToken(false)
+      setError(e.message)
     }
+  }
+
+  const lockDashboard = () => {
+    clearAdminToken()
+    setHasToken(false)
+    setPositions([])
   }
 
   if (!isConfigured) {
@@ -134,6 +102,19 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
           >
             LOGIN TO BROKER
           </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!hasToken) {
+    return (
+      <div className="card fade-in" style={{ margin: 'var(--space-md)' }}>
+        <div className="card-header">
+          <span className="card-title">💼 Open Positions</span>
+        </div>
+        <div style={{ padding: '24px', display: 'flex', justifyContent: 'center' }}>
+          <AdminTokenForm onUnlocked={() => { setHasToken(true); setLoading(true); setError(null) }} />
         </div>
       </div>
     )
@@ -224,13 +205,24 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
               >
                 LOGOUT
               </button>
+              <button
+                onClick={lockDashboard}
+                title="Forget the admin token in this browser"
+                style={{
+                  background: '#f1f5f9', border: 'none', borderRadius: '4px',
+                  padding: '4px 10px', fontSize: '11px', color: '#475569', cursor: 'pointer',
+                  fontWeight: 600
+                }}
+              >
+                LOCK
+              </button>
             </div>
           </div>
 
           {/* Right Side: Metrics */}
           <div style={{ display: 'flex', gap: '24px', alignItems: 'center', fontSize: '13px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Invested</span>
+              <span style={{ fontSize: '10px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.5px' }}>Entry Value</span>
               <span style={{ fontWeight: 700, color: '#64748b', fontSize: '14px' }}>
                 ₹{(netValue / 100000).toFixed(2)}L
               </span>
@@ -256,7 +248,7 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
           </div>
         </div>
         
-        {enrichedPositions.length === 0 ? (
+        {sortedPositions.length === 0 ? (
           <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
             No open positions found.
           </div>
@@ -274,9 +266,9 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
                 </tr>
               </thead>
               <tbody>
-                {enrichedPositions.map((pos, i) => {
+                {sortedPositions.map((pos, i) => {
                   const pnl = parseFloat(pos.pnl || 0)
-                  const isClosed = parseInt(pos.netqty || 0) === 0
+                  const isClosed = qtyOf(pos) === 0
                   
                   const symbolBadge = pos.optiontype === 'CE' ? (
                     <span style={{ background: '#dcfce7', color: '#166534', padding: '2px 6px', borderRadius: '4px', fontSize: '10px', fontWeight: 'bold' }}>CE</span>
@@ -309,7 +301,7 @@ export default function Positions({ isConfigured, onLoginClick, marketData, opti
                       </td>
                       <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#1e40af', textAlign: 'right', fontSize: '12px' }}>
                         {!isClosed ? (
-                          <span>₹{(parseFloat(pos.ltp) * Math.abs(parseInt(pos.netqty)) * parseInt(pos.lotsize || 25)).toFixed(2)}</span>
+                          <span>₹{(parseFloat(pos.ltp) * Math.abs(qtyOf(pos))).toFixed(2)}</span>
                         ) : '—'}
                       </td>
                     </tr>

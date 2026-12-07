@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 
-export default function TopBar({ connected, isDemo, currentPage, setCurrentPage }) {
+export default function TopBar({ connected, isDemo }) {
   const [time, setTime] = useState('')
 
   useEffect(() => {
@@ -11,6 +11,7 @@ export default function TopBar({ connected, isDemo, currentPage, setCurrentPage 
         minute: '2-digit',
         second: '2-digit',
         hour12: false,
+        timeZone: 'Asia/Kolkata',
       }))
     }
     update()

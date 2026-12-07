@@ -61,7 +61,8 @@ export default function StraddleChart({ data, currentPremium, index }) {
           pointHoverBorderWidth: 2,
         },
         {
-          label: 'VWAP',
+          // Running average of the 1-minute premiums (no volume weighting)
+          label: 'Day Avg',
           data: vwapValues,
           borderColor: '#d97706', // amber
           borderDash: [4, 4],

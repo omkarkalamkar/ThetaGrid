@@ -12,7 +12,7 @@ const KeyLevels = memo(function KeyLevels({ niftyData, sensexData }) {
   }
 
   const formatValue = (data, key, type) => {
-    if (!data) return { value: '—', className: '' }
+    if (!data || data[key] === undefined || data[key] === null) return { value: '—', className: '' }
     
     switch (type) {
       case 'strike':

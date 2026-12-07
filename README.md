@@ -94,21 +94,38 @@ npm run dev
 
 ### Environment Configuration
 
-Copy `.env.example` to `.env` and configure your Angel One credentials:
+Copy `.env.example` to `.env` and fill it in:
 
 ```env
-# Angel One SmartAPI Credentials
 ANGEL_API_KEY=your_api_key_here
 ANGEL_CLIENT_ID=your_client_id_here
 ANGEL_PASSWORD=your_password_here
 ANGEL_TOTP_SECRET=your_totp_secret_here
 
-# Server Config
+ADMIN_TOKEN=            # required for broker login/logout and positions
+ALLOWED_ORIGINS=http://localhost:5173,https://thetagrid.peerpays.in
+
 BACKEND_PORT=8000
 FRONTEND_PORT=5173
 ```
 
-**Note:** You can also configure credentials through the web UI after starting the application.
+Generate an admin token with:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+**Security:** broker login/logout, positions and the debug endpoint require the
+`X-Admin-Token` header. The dashboard asks for the token once and keeps it in the
+browser's localStorage (the **LOCK** button forgets it). If `ADMIN_TOKEN` is empty
+those endpoints are disabled. Market data (`/ws`, `/api/market`, option chain) stays public.
+
+**Broker login from the UI:** the backend first logs in to Angel One with the
+submitted credentials and saves them to `.env` only if the login succeeds. The
+live feed starts immediately; no restart is needed.
+
+**Demo mode:** without a broker connection the dashboard shows the last recorded
+prices, flagged as Demo Mode. No analytics are generated from them.
 
 ## 🌐 Access URLs
 
