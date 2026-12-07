@@ -41,7 +41,7 @@ const STATUS_STYLE = {
   closed: { color: '#475569', bg: 'rgba(100,116,139,0.10)', border: 'rgba(100,116,139,0.30)', dot: '#94a3b8' },
 }
 
-export default function TopBar({ connected, isDemo, alertProps }) {
+export default function TopBar({ connected, isDemo, alertProps, onBuild }) {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
@@ -94,6 +94,7 @@ export default function TopBar({ connected, isDemo, alertProps }) {
 
         <span className="topbar-time">{time} IST</span>
 
+        {onBuild && <button className="topbar-build" onClick={onBuild} title="Build a position">+ Build</button>}
         {alertProps && <AlertBell {...alertProps} />}
       </div>
     </header>

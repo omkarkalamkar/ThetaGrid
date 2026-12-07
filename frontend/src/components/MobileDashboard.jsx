@@ -106,7 +106,7 @@ function Page({ children }) {
  */
 export default function MobileDashboard({
   page, marketData, straddleHistory, pcrHistory, optionChain, selectedIndex, onSelectIndex,
-  sessionInfo, positionsProps, eventsPanel,
+  sessionInfo, positionsProps, eventsPanel, builder,
 }) {
   const n = marketData?.nifty
   const s = marketData?.sensex
@@ -152,6 +152,12 @@ export default function MobileDashboard({
       <Section className="m-fill" title="OI by strike">
         <div className="m-fill-body"><OIHeatmap chain={optionChain[idx]} atmStrike={idxData?.atm_strike} /></div>
       </Section>
+    </Page>
+  )
+
+  if (page === 'build') return (
+    <Page>
+      <section className="m-section m-fill pb-page">{builder}</section>
     </Page>
   )
 

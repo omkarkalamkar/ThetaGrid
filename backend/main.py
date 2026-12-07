@@ -26,6 +26,7 @@ from config import (
 )
 from calculations import classify_oi_buildup
 import events
+import trade
 from persistence import load_persistence, update_persistence
 from smartapi_client import live_engine, smart_client
 
@@ -1001,6 +1002,164 @@ async def get_positions(_: bool = Depends(require_admin)):
     except Exception as e:
         logger.error(f"Error fetching positions: {e}")
         return {"status": "error", "message": str(e), "data": []}
+
+
+# ---------- Position builder ----------
+class TradeLeg(BaseModel):
+    token: str
+    action: str
+    lots: int
+
+
+class TradeRequest(BaseModel):
+    index: str
+    product: str = "NRML"
+    legs: List[TradeLeg]
+    client_ref: Optional[str] = None
+
+
+_funds_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_margin_cache: Dict[str, Any] = {}
+_trade_lock = asyncio.Lock()
+_recent_trades: Dict[str, Dict[str, Any]] = {}  # client_ref -> result, so a double tap places nothing twice
+
+
+def _broker_ready():
+    if not smart_client.authenticated or not smart_client.smart_api:
+        raise HTTPException(status_code=409, detail="Broker not connected")
+
+
+def _india_holiday_today(now: datetime) -> bool:
+    today = now.date().isoformat()
+    return any(e["impact"] == "holiday" and e.get("country") == "IN" and e["date"] == today
+               for e in events.upcoming_events(1)["events"])
+
+
+def _market_open_for_orders(now: datetime) -> bool:
+    return in_market_hours(now) and not _india_holiday_today(now)
+
+
+def _resolve_legs(index: str, req: TradeRequest) -> List[Dict[str, Any]]:
+    instruments = trade.instrument_map(smart_client.get_nearest_expiry_options(index))
+    try:
+        return trade.validate_legs([l.dict() for l in req.legs], instruments)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _product(product: str) -> str:
+    p = trade.PRODUCTS.get(product.upper())
+    if not p:
+        raise HTTPException(status_code=400, detail="Product must be NRML or MIS")
+    return p
+
+
+@app.get("/api/trade/suggest/{index}")
+async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depends(require_admin)):
+    """Market read, the option chain and suggested spreads for the position builder."""
+    index = _check_index(index)
+    snap = market_state.get(index.lower(), {})
+    chain = global_chains.get(index, [])
+    auto_bias = trade.bias_from_pcr(snap.get("pcr"))
+    use_bias = bias if bias in trade.TEMPLATES else auto_bias
+    atm = snap.get("atm_strike")
+    options = smart_client.get_nearest_expiry_options(index)
+    instruments = trade.instrument_map(options)
+    expiry = smart_client.get_expiry_date(index)
+    now = now_ist()
+    lot = next((int(o.get("lotsize") or 0) for o in options if o.get("lotsize")), 0)
+
+    days = ((expiry - now.date()).days + 1) if expiry else 1
+    upcoming = events.upcoming_events(max(1, min(days, 14)))["events"]
+    warnings = trade.build_warnings(snap, market_state.get("vix", {}).get("value"), expiry, now,
+                                    upcoming, _market_open_for_orders(now))
+    return {
+        "index": index,
+        "spot": snap.get("spot"),
+        "atm_strike": atm,
+        "pcr": snap.get("pcr"),
+        "bias_auto": auto_bias,
+        "bias": use_bias,
+        "bands": {"bullish": trade.PCR_BULLISH, "bearish": trade.PCR_BEARISH},
+        "expiry": expiry.isoformat() if expiry else None,
+        "dte": snap.get("dte"),
+        "t_years": smart_client.get_time_to_expiry_years(index),
+        "atm_iv": snap.get("atm_iv"),
+        "expected_move": snap.get("expected_move"),
+        "lot_size": lot,
+        "gap": INDEX_CONFIG[index]["gap"],
+        "max_lots": trade.MAX_LOTS_PER_LEG,
+        "market_open": _market_open_for_orders(now),
+        "chain": trade.chain_for_ui(chain, instruments),
+        "strategies": trade.build_strategies(use_bias, chain, atm) if chain and atm else [],
+        "warnings": warnings,
+        "timestamp": now.isoformat(),
+    }
+
+
+@app.get("/api/trade/funds")
+async def trade_funds(_: bool = Depends(require_admin)):
+    """Available margin from Angel One (cached 10s)."""
+    _broker_ready()
+    if _funds_cache["data"] and time.time() - _funds_cache["at"] < 10:
+        return _funds_cache["data"]
+    try:
+        data = trade.parse_funds(smart_client.smart_api.rmsLimit())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not read funds: {e}")
+    _funds_cache.update(at=time.time(), data=data)
+    return data
+
+
+@app.post("/api/trade/margin")
+async def trade_margin(req: TradeRequest, _: bool = Depends(require_admin)):
+    """Margin Angel One would block for these legs together (hedge benefit included)."""
+    _broker_ready()
+    index = _check_index(req.index)
+    legs = _resolve_legs(index, req)
+    product = _product(req.product)
+    key = f"{product}|" + "|".join(sorted(f"{l['token']}:{l['action']}:{l['qty']}" for l in legs))
+    hit = _margin_cache.get(key)
+    if hit and time.time() - hit["at"] < 20:
+        return hit["data"]
+    try:
+        data = trade.parse_margin(smart_client.smart_api.getMarginApi(
+            trade.margin_request(legs, trade.EXCHANGE[index], product)))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not get margin: {e}")
+    if len(_margin_cache) > 300:
+        _margin_cache.clear()
+    _margin_cache[key] = {"at": time.time(), "data": data}
+    return data
+
+
+@app.post("/api/trade/execute")
+async def trade_execute(req: TradeRequest, _: bool = Depends(require_admin)):
+    """Place the position: hedges (BUY) first, SELLs only after every hedge is filled."""
+    _broker_ready()
+    index = _check_index(req.index)
+    legs = _resolve_legs(index, req)
+    product = _product(req.product)
+    if not _market_open_for_orders(now_ist()):
+        raise HTTPException(status_code=409, detail="Market is closed")
+
+    ref = (req.client_ref or "")[:64]
+    if ref and ref in _recent_trades:
+        return _recent_trades[ref]
+    if _trade_lock.locked():
+        raise HTTPException(status_code=409, detail="Another order is being placed")
+    async with _trade_lock:
+        logger.info("Placing position: " + ", ".join(f"{l['action']} {l['qty']} {l['symbol']}" for l in legs))
+        result = await trade.OrderExecutor(smart_client.smart_api).execute(
+            legs, trade.EXCHANGE[index], product, trade.FREEZE_QTY[index])
+        logger.info(f"Position result: {result['message']}")
+    _reset_positions_cache()
+    _funds_cache["data"] = None
+    if ref:
+        if len(_recent_trades) > 50:
+            _recent_trades.clear()
+        _recent_trades[ref] = result
+    return result
 
 
 # ---------- WebSocket ----------
