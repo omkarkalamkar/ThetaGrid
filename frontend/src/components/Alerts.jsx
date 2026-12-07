@@ -1,0 +1,218 @@
+import { useState, useEffect, useRef } from 'react'
+
+const PREFS_KEY = 'thetagrid_alert_prefs'
+const LOG_KEY = 'thetagrid_alert_log'
+const MAX_LOG = 50
+
+export const TONE = {
+  bullish: { color: '#047857', bg: '#ecfdf5', border: '#a7f3d0', icon: '▲' },
+  bearish: { color: '#b91c1c', bg: '#fef2f2', border: '#fecaca', icon: '▼' },
+  risk: { color: '#b45309', bg: '#fffbeb', border: '#fde68a', icon: '⚠' },
+  info: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe', icon: '●' },
+}
+
+const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true }
+
+export function loadPrefs() {
+  try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') } } catch { return DEFAULT_PREFS }
+}
+export function savePrefs(p) {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)) } catch { /* storage full or blocked */ }
+}
+export function loadLog() {
+  try {
+    const log = JSON.parse(localStorage.getItem(LOG_KEY) || '[]')
+    const today = new Date().toDateString()
+    return log.filter(a => new Date(a.time).toDateString() === today) // keep only today's
+  } catch { return [] }
+}
+export function saveLog(log) {
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(0, MAX_LOG))) } catch { /* ignore */ }
+}
+
+let audioCtx = null
+export function playBeep(tone) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)()
+    const notes = tone === 'risk' ? [880, 660, 880] : tone === 'bearish' ? [660, 440] : [520, 780]
+    notes.forEach((f, i) => {
+      const osc = audioCtx.createOscillator()
+      const gain = audioCtx.createGain()
+      const t = audioCtx.currentTime + i * 0.16
+      osc.frequency.value = f
+      gain.gain.setValueAtTime(0.0001, t)
+      gain.gain.exponentialRampToValueAtTime(0.15, t + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14)
+      osc.connect(gain).connect(audioCtx.destination)
+      osc.start(t)
+      osc.stop(t + 0.15)
+    })
+  } catch { /* audio not available */ }
+}
+
+export function desktopNotify(alert) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return
+    new Notification(`ThetaGrid: ${alert.title}`, { body: alert.message, tag: alert.key, icon: '/favicon.svg' })
+  } catch { /* mobile browsers need a service worker for this; the toast still shows */ }
+}
+
+const notificationSupport = () => {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
+  return Notification.permission // default | granted | denied
+}
+
+const fmtTime = (ms) => new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })
+
+function Toggle({ label, checked, onChange, disabled }) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '12px', color: disabled ? '#94a3b8' : '#334155', cursor: disabled ? 'default' : 'pointer', padding: '3px 0' }}>
+      {label}
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} style={{ accentColor: '#0f172a', cursor: 'inherit' }} />
+    </label>
+  )
+}
+
+function AlertRow({ alert }) {
+  const t = TONE[alert.tone] || TONE.info
+  return (
+    <div style={{ display: 'flex', gap: '8px', padding: '7px 0', borderBottom: '1px solid #f1f5f9' }}>
+      <span style={{ color: t.color, fontSize: '11px', lineHeight: '16px', width: '12px', textAlign: 'center', flexShrink: 0 }}>{t.icon}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+          <span style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a' }}>{alert.title}</span>
+          <span style={{ fontSize: '10px', color: '#94a3b8', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>{fmtTime(alert.time)}</span>
+        </div>
+        <div style={{ fontSize: '11px', color: '#475569', marginTop: '1px' }}>{alert.message}</div>
+      </div>
+    </div>
+  )
+}
+
+export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClear }) {
+  const [open, setOpen] = useState(false)
+  const [perm, setPerm] = useState(notificationSupport)
+  const ref = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onDoc)
+    document.addEventListener('touchstart', onDoc)
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('touchstart', onDoc) }
+  }, [open])
+
+  const toggleOpen = () => {
+    const next = !open
+    setOpen(next)
+    if (next) onOpen()
+  }
+
+  const set = (k) => (v) => onPrefsChange({ ...prefs, [k]: v })
+
+  const enableDesktop = async (v) => {
+    if (!v) return set('desktop')(false)
+    try {
+      const p = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission
+      setPerm(p)
+      set('desktop')(p === 'granted')
+    } catch { setPerm('unsupported') }
+  }
+
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <button
+        onClick={toggleOpen}
+        aria-label="Alerts"
+        title={prefs.enabled ? 'Seller alerts' : 'Seller alerts (off)'}
+        style={{
+          position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center',
+          width: '30px', height: '30px', borderRadius: '8px', border: '1px solid #e2e8f0',
+          background: open ? '#f1f5f9' : 'white', cursor: 'pointer', color: prefs.enabled ? '#0f172a' : '#94a3b8',
+        }}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          {!prefs.enabled && <line x1="3" y1="3" x2="21" y2="21" />}
+        </svg>
+        {unread > 0 && (
+          <span style={{
+            position: 'absolute', top: '-5px', right: '-5px', minWidth: '16px', height: '16px', padding: '0 4px',
+            borderRadius: '999px', background: '#dc2626', color: 'white', fontSize: '10px', fontWeight: 700,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1,
+          }}>{unread > 9 ? '9+' : unread}</span>
+        )}
+      </button>
+
+      {open && (
+        <div className="alert-panel" style={{
+          position: 'absolute', top: '38px', right: 0, width: '320px', maxWidth: 'calc(100vw - 16px)',
+          background: 'white', border: '1px solid #e2e8f0', borderRadius: '10px',
+          boxShadow: '0 12px 28px rgba(15,23,42,0.18)', zIndex: 1000, overflow: 'hidden',
+        }}>
+          <div style={{ padding: '10px 12px', borderBottom: '1px solid #e2e8f0' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>Seller Alerts</span>
+              <span style={{ fontSize: '10px', color: '#94a3b8' }}>09:15–15:30 IST · tab must be open</span>
+            </div>
+            <Toggle label="Alerts on" checked={prefs.enabled} onChange={set('enabled')} />
+            <div style={{ paddingLeft: '10px', borderLeft: '2px solid #f1f5f9', margin: '2px 0' }}>
+              <Toggle label="PCR crosses 1.0 / moves fast (15 min)" checked={prefs.pcr} onChange={set('pcr')} disabled={!prefs.enabled} />
+              <Toggle label="Straddle above Day Avg" checked={prefs.straddle} onChange={set('straddle')} disabled={!prefs.enabled} />
+              <Toggle label="Spot near / breaks OI support-resistance" checked={prefs.level} onChange={set('level')} disabled={!prefs.enabled} />
+            </div>
+            <Toggle label="Sound" checked={prefs.sound} onChange={set('sound')} disabled={!prefs.enabled} />
+            <Toggle
+              label={perm === 'denied' ? 'Desktop notifications (blocked in browser)' : perm === 'unsupported' ? 'Desktop notifications (not supported)' : 'Desktop notifications'}
+              checked={prefs.desktop && perm === 'granted'}
+              onChange={enableDesktop}
+              disabled={!prefs.enabled || perm === 'denied' || perm === 'unsupported'}
+            />
+          </div>
+          <div style={{ maxHeight: '300px', overflowY: 'auto', padding: '0 12px' }}>
+            {alerts.length === 0 ? (
+              <div style={{ padding: '18px 0', textAlign: 'center', fontSize: '12px', color: '#94a3b8' }}>No alerts today</div>
+            ) : alerts.map(a => <AlertRow key={a.id} alert={a} />)}
+          </div>
+          {alerts.length > 0 && (
+            <div style={{ padding: '6px 12px', borderTop: '1px solid #e2e8f0', textAlign: 'right' }}>
+              <button onClick={onClear} style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '11px', fontWeight: 600, cursor: 'pointer' }}>Clear</button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Toast({ alert, onDismiss }) {
+  const t = TONE[alert.tone] || TONE.info
+  useEffect(() => {
+    const id = setTimeout(() => onDismiss(alert.id), 12000)
+    return () => clearTimeout(id)
+  }, [alert.id, onDismiss])
+  return (
+    <div className="alert-toast" style={{
+      display: 'flex', gap: '8px', alignItems: 'flex-start', padding: '10px 12px',
+      background: t.bg, border: `1px solid ${t.border}`, borderLeft: `4px solid ${t.color}`, borderRadius: '8px',
+      boxShadow: '0 8px 20px rgba(15,23,42,0.15)', pointerEvents: 'auto',
+    }}>
+      <span style={{ color: t.color, fontSize: '13px', lineHeight: '18px' }}>{t.icon}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>{alert.title}</div>
+        <div style={{ fontSize: '12px', color: '#334155', marginTop: '2px' }}>{alert.message}</div>
+      </div>
+      <button onClick={() => onDismiss(alert.id)} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: '16px', lineHeight: 1, padding: 0 }}>×</button>
+    </div>
+  )
+}
+
+export function AlertToasts({ toasts, onDismiss }) {
+  if (!toasts.length) return null
+  return (
+    <div className="alert-toasts">
+      {toasts.map(a => <Toast key={a.id} alert={a} onDismiss={onDismiss} />)}
+    </div>
+  )
+}

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { AlertBell } from './Alerts'
 
 // IST wall-clock parts, independent of the viewer's own time zone
 function istParts(date) {
@@ -40,7 +41,7 @@ const STATUS_STYLE = {
   closed: { color: '#475569', bg: 'rgba(100,116,139,0.10)', border: 'rgba(100,116,139,0.30)', dot: '#94a3b8' },
 }
 
-export default function TopBar({ connected, isDemo }) {
+export default function TopBar({ connected, isDemo, alertProps }) {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
@@ -92,6 +93,8 @@ export default function TopBar({ connected, isDemo }) {
         </div>
 
         <span className="topbar-time">{time} IST</span>
+
+        {alertProps && <AlertBell {...alertProps} />}
       </div>
     </header>
   )

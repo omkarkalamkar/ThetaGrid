@@ -10,6 +10,8 @@ import PCRChart, { PCRHeader } from './components/PCRChart'
 import OIBuildupPanel from './components/OIBuildupPanel'
 import BrokerLoginModal from './components/BrokerLoginModal'
 import { API_URL, WS_URL } from './api'
+import { createAlertState, evaluateAlerts } from './alerts'
+import { AlertToasts, loadPrefs, savePrefs, loadLog, saveLog, playBeep, desktopNotify } from './components/Alerts'
 
 // Small pill shown on a chart that is displaying the previous session's data
 function SessionTag({ date }) {
@@ -45,6 +47,45 @@ function App() {
   // Per chart/index: undefined = not loaded, 'YYYY-MM-DD' = showing that past session, null = today
   const sessionRef = useRef({ straddle: {}, pcr: {} })
   const [sessionInfo, setSessionInfo] = useState({ straddle: {}, pcr: {} })
+  // ── Seller alerts ──
+  const alertStateRef = useRef(createAlertState())
+  const pcrHistoryRef = useRef(pcrHistory)
+  useEffect(() => { pcrHistoryRef.current = pcrHistory }, [pcrHistory])
+  const [alertPrefs, setAlertPrefs] = useState(loadPrefs)
+  const alertPrefsRef = useRef(alertPrefs)
+  const [alertLog, setAlertLog] = useState(loadLog)
+  const [toasts, setToasts] = useState([])
+  const [unreadAlerts, setUnreadAlerts] = useState(0)
+  const updateAlertPrefs = useCallback((p) => {
+    alertPrefsRef.current = p
+    setAlertPrefs(p)
+    savePrefs(p)
+  }, [])
+  const dismissToast = useCallback((id) => setToasts(t => t.filter(a => a.id !== id)), [])
+  const showAlerts = useCallback((shown) => {
+    if (!shown.length) return
+    const prefs = alertPrefsRef.current
+    setAlertLog(log => {
+      const next = [...shown.slice().reverse(), ...log].slice(0, 50)
+      saveLog(next)
+      return next
+    })
+    setUnreadAlerts(n => n + shown.length)
+    setToasts(t => [...t, ...shown].slice(-4))
+    if (prefs.sound) playBeep(shown[0].tone)
+    if (prefs.desktop) shown.forEach(desktopNotify)
+  }, [])
+  const handleAlerts = useCallback((data) => {
+    // A chart still showing the last session must not be compared against today's PCR
+    const hist = {}
+    for (const idx of ['NIFTY', 'SENSEX']) hist[idx] = sessionRef.current.pcr[idx] ? [] : pcrHistoryRef.current[idx]
+    // Always evaluate so the baselines stay current, even with alerts turned off
+    const fired = evaluateAlerts(alertStateRef.current, data, hist, Date.now())
+    const prefs = alertPrefsRef.current
+    showAlerts(fired.filter(a => prefs.enabled && prefs[a.type] !== false))
+  }, [showAlerts])
+  if (import.meta.env.DEV) window.__thetagridTestAlert = showAlerts
+
   const syncSessionInfo = useCallback(() => {
     const s = sessionRef.current
     setSessionInfo({ straddle: { ...s.straddle }, pcr: { ...s.pcr } })
@@ -96,6 +137,8 @@ function App() {
           }
           if (changed) syncSessionInfo()
         }
+
+        handleAlerts(data)
 
         // Append straddle history (1 point per minute, live updating last point)
         setStraddleHistory(prev => {
@@ -182,7 +225,7 @@ function App() {
     }
 
     wsRef.current = ws
-  }, [syncSessionInfo])
+  }, [syncSessionInfo, handleAlerts])
 
   // Fetch option chain data
   const fetchOptionChain = useCallback(async (index) => {
@@ -265,10 +308,19 @@ function App() {
     <div className="app">
       <BrokerLoginModal isOpen={showLoginModal} onClose={() => setShowLoginModal(false)} onConnected={refreshStatus} adminRequired={adminRequired} />
       
-      <TopBar 
-        connected={connected} 
-        isDemo={isDemo} 
+      <TopBar
+        connected={connected}
+        isDemo={isDemo}
+        alertProps={{
+          alerts: alertLog,
+          unread: unreadAlerts,
+          prefs: alertPrefs,
+          onPrefsChange: updateAlertPrefs,
+          onOpen: () => { setUnreadAlerts(0); setToasts([]) },
+          onClear: () => { setAlertLog([]); saveLog([]); setUnreadAlerts(0) },
+        }}
       />
+      <AlertToasts toasts={toasts} onDismiss={dismissToast} />
 
       <main className="dashboard">
 
