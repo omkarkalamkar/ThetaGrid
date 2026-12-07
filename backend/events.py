@@ -65,7 +65,10 @@ async def refresh_loop():
                 for url in FF_URLS:
                     resp = await client.get(url, headers={"User-Agent": "ThetaGrid/1.0"})
                     if resp.status_code != 200:
-                        continue  # next week's feed is often not out yet
+                        # 404: next week's feed is not out yet. 429: rate limited, retry later
+                        if resp.status_code != 404:
+                            logger.warning(f"Economic calendar {url} returned HTTP {resp.status_code}")
+                        continue
                     for e in resp.json():
                         merged[(e.get("title"), e.get("date"), e.get("country"))] = e
                     fetched = True
