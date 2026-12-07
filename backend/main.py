@@ -1054,20 +1054,110 @@ def _product(product: str) -> str:
     return p
 
 
+HEDGE_MARGIN_TTL = 300   # margin of a spread barely moves within minutes
+HEDGE_SCAN_TTL = 30
+_hedge_margin_cache: Dict[str, Dict[str, Any]] = {}
+_hedge_scan_cache: Dict[str, Dict[str, Any]] = {}
+_hedge_scan_running: Dict[str, "asyncio.Future"] = {}
+
+
+def _spread_margin_sync(index: str, sell_token: str, buy_token: str, lot: int) -> Optional[float]:
+    key = f"{index}|{sell_token}|{buy_token}|{lot}"
+    hit = _hedge_margin_cache.get(key)
+    if hit and time.time() - hit["at"] < HEDGE_MARGIN_TTL:
+        return hit["value"]
+    if not smart_client.authenticated or not smart_client.smart_api:
+        return None
+    legs = [{"token": sell_token, "action": "SELL", "qty": lot}, {"token": buy_token, "action": "BUY", "qty": lot}]
+    try:
+        value = trade.parse_margin(smart_client.smart_api.getMarginApi(
+            trade.margin_request(legs, trade.EXCHANGE[index], trade.PRODUCTS["NRML"])))["required"]
+    except Exception as e:
+        logger.warning(f"Hedge margin failed: {e}")
+        value = None
+    if len(_hedge_margin_cache) > 2000:
+        _hedge_margin_cache.clear()
+    _hedge_margin_cache[key] = {"at": time.time(), "value": value}
+    return value
+
+
+def _hedge_scan_sync(index: str, opt_type: str, sell_row: Dict, chain: List[Dict], lot: int) -> Dict[str, Any]:
+    side = "call" if opt_type == "CE" else "put"
+    cands = trade.hedge_candidates(chain, opt_type, sell_row["strike"])
+    margins = {c["strike"]: _spread_margin_sync(index, sell_row[f"{side}_token"], c[f"{side}_token"], lot) for c in cands}
+    return trade.score_hedges(sell_row, opt_type, cands, lot, margins)
+
+
+async def hedge_scan(index: str, opt_type: str, sell_strike: float, chain: List[Dict], lot: int) -> Optional[Dict[str, Any]]:
+    """Scan hedges for one sold strike (cached; the broker calls run off the event loop)."""
+    sell_row = next((r for r in chain if r["strike"] == sell_strike), None)
+    if not sell_row or not lot:
+        return None
+    key = f"{index}|{opt_type}|{sell_strike}"
+    hit = _hedge_scan_cache.get(key)
+    if hit and time.time() - hit["at"] < HEDGE_SCAN_TTL:
+        return hit["data"]
+    running = _hedge_scan_running.get(key)
+    if running:
+        return await running
+    loop = asyncio.get_event_loop()
+    fut = loop.run_in_executor(None, _hedge_scan_sync, index, opt_type, sell_row, chain, lot)
+    _hedge_scan_running[key] = fut
+    try:
+        data = await fut
+    finally:
+        _hedge_scan_running.pop(key, None)
+    if len(_hedge_scan_cache) > 200:
+        _hedge_scan_cache.clear()
+    _hedge_scan_cache[key] = {"at": time.time(), "data": data}
+    return data
+
+
+def _trade_context(index: str):
+    snap = market_state.get(index.lower(), {})
+    options = smart_client.get_nearest_expiry_options(index)
+    iv = (snap.get("atm_iv") or 0) / 100.0 or DEFAULT_IV
+    chain = trade.expiry_chain(options, live_engine.live_prices, live_engine.live_oi, snap.get("spot"),
+                               iv, smart_client.get_time_to_expiry_years(index))
+    lot = next((int(o.get("lotsize") or 0) for o in options if o.get("lotsize")), 0)
+    return snap, options, chain, lot
+
+
+@app.get("/api/trade/hedges/{index}")
+async def trade_hedges(index: str, type: str, strike: float, _: bool = Depends(require_admin)):
+    """Every hedge for one sold strike with credit, max loss, margin and ROI, and the recommended one."""
+    index = _check_index(index)
+    if type not in ("CE", "PE"):
+        raise HTTPException(status_code=400, detail="type must be CE or PE")
+    _, _, chain, lot = _trade_context(index)
+    data = await hedge_scan(index, type, strike, chain, lot)
+    if not data:
+        raise HTTPException(status_code=404, detail="No live price for that strike")
+    return data
+
+
 @app.get("/api/trade/suggest/{index}")
 async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depends(require_admin)):
     """Market read, the option chain and suggested spreads for the position builder."""
     index = _check_index(index)
-    snap = market_state.get(index.lower(), {})
-    chain = global_chains.get(index, [])
+    snap, options, chain, lot = _trade_context(index)
     auto_bias = trade.bias_from_pcr(snap.get("pcr"))
     use_bias = bias if bias in trade.TEMPLATES else auto_bias
     atm = snap.get("atm_strike")
-    options = smart_client.get_nearest_expiry_options(index)
     instruments = trade.instrument_map(options)
     expiry = smart_client.get_expiry_date(index)
     now = now_ist()
-    lot = next((int(o.get("lotsize") or 0) for o in options if o.get("lotsize")), 0)
+
+    strategies = trade.build_strategies(use_bias, chain, atm) if chain and atm else []
+    for st in strategies:
+        sold = {l["type"]: l["strike"] for l in st["legs"] if l["action"] == "SELL"}
+        for leg in st["legs"]:
+            if leg.get("smart") and leg["type"] in sold:
+                scan = await hedge_scan(index, leg["type"], sold[leg["type"]], chain, lot)
+                if scan and scan["recommended"] is not None:
+                    leg["strike"] = scan["recommended"]
+                    leg["roi_basis"] = scan["basis"]
+    strategies = trade.dedupe_strategies(strategies)
 
     days = ((expiry - now.date()).days + 1) if expiry else 1
     upcoming = events.upcoming_events(max(1, min(days, 14)))["events"]
@@ -1091,7 +1181,8 @@ async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depe
         "max_lots": trade.MAX_LOTS_PER_LEG,
         "market_open": _market_open_for_orders(now),
         "chain": trade.chain_for_ui(chain, instruments),
-        "strategies": trade.build_strategies(use_bias, chain, atm) if chain and atm else [],
+        "strategies": strategies,
+        "hedge_tolerance": trade.HEDGE_ROI_TOLERANCE,
         "warnings": warnings,
         "timestamp": now.isoformat(),
     }

@@ -7,6 +7,7 @@ lots, and nothing is placed until they confirm the exact orders.
 """
 import asyncio
 import logging
+import math
 import os
 import time
 from datetime import date, datetime, timedelta
@@ -30,35 +31,41 @@ FREEZE_QTY = {
 MAX_LOTS_PER_LEG = int(os.getenv("TRADE_MAX_LOTS", "50"))  # guard against a fat-finger
 PRODUCTS = {"NRML": "CARRYFORWARD", "MIS": "INTRADAY"}
 
-# Templates: (action, option type, target |delta|). 0.5 means the ATM strike.
+# Templates: (action, option type, target |delta|). Far-OTM selling with a further-OTM hedge.
+# SMART as a hedge target means: scan the hedges and take the best trade-off (see pick_hedge).
+SMART = "smart"
+SMART_FALLBACK_DELTA = 0.02
+HEDGE_ROI_TOLERANCE = float(os.getenv("HEDGE_ROI_TOLERANCE", "0.92"))  # within 8% of the best ROI
+HEDGE_SCAN_COUNT = 8
+HEDGE_MIN_DELTA = 0.004  # below this the option is a 0.05 lottery ticket, useless as a hedge
+
+
+def _spread(t: str, sell: float, buy: Any):
+    return [("SELL", t, sell), ("BUY", t, buy)]
+
+
+def _condor(sell: float, buy: Any):
+    return [("SELL", "CE", sell), ("SELL", "PE", sell), ("BUY", "CE", buy), ("BUY", "PE", buy)]
+
+
 TEMPLATES: Dict[str, List[Dict[str, Any]]] = {
     "bullish": [
-        {"id": "bps", "name": "Bull put spread", "note": "ATM put sold, 0.2Δ put as hedge",
-         "legs": [("SELL", "PE", 0.50), ("BUY", "PE", 0.20)]},
-        {"id": "bps-tight", "name": "Bull put · tight hedge", "note": "Hedge closer: less risk, less ROI",
-         "legs": [("SELL", "PE", 0.50), ("BUY", "PE", 0.30)]},
-        {"id": "bps-wide", "name": "Bull put · wide hedge", "note": "Hedge further: more ROI, more risk",
-         "legs": [("SELL", "PE", 0.50), ("BUY", "PE", 0.12)]},
-        {"id": "bps-otm", "name": "Bull put · OTM", "note": "Sold below spot: room for a dip",
-         "legs": [("SELL", "PE", 0.35), ("BUY", "PE", 0.15)]},
+        {"id": "pcs-smart", "name": "Put spread · smart hedge", "note": "0.05Δ put sold; hedge with the best ROI for the protection", "legs": _spread("PE", 0.05, SMART), "smart": True},
+        {"id": "pcs", "name": "Put credit spread", "note": "0.05Δ sold, 0.02Δ hedge", "legs": _spread("PE", 0.05, 0.02)},
+        {"id": "pcs-tight", "name": "Put spread · tight hedge", "note": "0.05Δ sold, 0.03Δ hedge", "legs": _spread("PE", 0.05, 0.03)},
+        {"id": "pcs-aggr", "name": "Put spread · closer", "note": "0.08Δ sold, smart hedge: more premium", "legs": _spread("PE", 0.08, SMART), "smart": True},
     ],
     "bearish": [
-        {"id": "bcs", "name": "Bear call spread", "note": "ATM call sold, 0.2Δ call as hedge",
-         "legs": [("SELL", "CE", 0.50), ("BUY", "CE", 0.20)]},
-        {"id": "bcs-tight", "name": "Bear call · tight hedge", "note": "Hedge closer: less risk, less ROI",
-         "legs": [("SELL", "CE", 0.50), ("BUY", "CE", 0.30)]},
-        {"id": "bcs-wide", "name": "Bear call · wide hedge", "note": "Hedge further: more ROI, more risk",
-         "legs": [("SELL", "CE", 0.50), ("BUY", "CE", 0.12)]},
-        {"id": "bcs-otm", "name": "Bear call · OTM", "note": "Sold above spot: room for a rally",
-         "legs": [("SELL", "CE", 0.35), ("BUY", "CE", 0.15)]},
+        {"id": "ccs-smart", "name": "Call spread · smart hedge", "note": "0.05Δ call sold; hedge with the best ROI for the protection", "legs": _spread("CE", 0.05, SMART), "smart": True},
+        {"id": "ccs", "name": "Call credit spread", "note": "0.05Δ sold, 0.02Δ hedge", "legs": _spread("CE", 0.05, 0.02)},
+        {"id": "ccs-tight", "name": "Call spread · tight hedge", "note": "0.05Δ sold, 0.03Δ hedge", "legs": _spread("CE", 0.05, 0.03)},
+        {"id": "ccs-aggr", "name": "Call spread · closer", "note": "0.08Δ sold, smart hedge: more premium", "legs": _spread("CE", 0.08, SMART), "smart": True},
     ],
     "neutral": [
-        {"id": "ifly", "name": "Iron fly", "note": "ATM straddle sold, 0.2Δ wings",
-         "legs": [("SELL", "CE", 0.50), ("SELL", "PE", 0.50), ("BUY", "CE", 0.20), ("BUY", "PE", 0.20)]},
-        {"id": "ic", "name": "Iron condor", "note": "0.3Δ sold both sides, 0.15Δ wings",
-         "legs": [("SELL", "CE", 0.30), ("SELL", "PE", 0.30), ("BUY", "CE", 0.15), ("BUY", "PE", 0.15)]},
-        {"id": "ic-wide", "name": "Wide iron condor", "note": "0.2Δ sold, 0.08Δ wings: wide range",
-         "legs": [("SELL", "CE", 0.20), ("SELL", "PE", 0.20), ("BUY", "CE", 0.08), ("BUY", "PE", 0.08)]},
+        {"id": "ic-smart", "name": "Iron condor · smart hedges", "note": "0.05Δ sold both sides; each hedge picked for ROI vs protection", "legs": _condor(0.05, SMART), "smart": True},
+        {"id": "ic", "name": "Iron condor", "note": "0.05Δ sold, 0.02Δ hedges", "legs": _condor(0.05, 0.02)},
+        {"id": "ic-tight", "name": "Iron condor · tight hedges", "note": "0.05Δ sold, 0.03Δ hedges", "legs": _condor(0.05, 0.03)},
+        {"id": "ic-aggr", "name": "Iron condor · closer", "note": "0.08Δ sold, smart hedges: more premium", "legs": _condor(0.08, SMART), "smart": True},
     ],
 }
 
@@ -99,12 +106,14 @@ def _further_otm(chain: List[Dict], opt_type: str, strike: float) -> Optional[fl
 
 
 def build_strategies(bias: str, chain: List[Dict], atm: float) -> List[Dict[str, Any]]:
+    """Strikes for every template. A SMART hedge starts at 0.02Δ and is marked `smart` for pick_hedge."""
     out = []
     for tpl in TEMPLATES[bias]:
         legs, ok = [], True
         sold: Dict[str, float] = {}
         for action, opt_type, target in tpl["legs"]:
-            strike = _pick_strike(chain, opt_type, target, atm)
+            smart = target == SMART
+            strike = _pick_strike(chain, opt_type, SMART_FALLBACK_DELTA if smart else target, atm)
             if strike is None:
                 ok = False
                 break
@@ -118,17 +127,114 @@ def build_strategies(bias: str, chain: List[Dict], atm: float) -> List[Dict[str,
                     if strike is None:
                         ok = False
                         break
-            legs.append({"action": action, "type": opt_type, "strike": strike})
+            leg = {"action": action, "type": opt_type, "strike": strike}
+            if smart:
+                leg["smart"] = True
+            legs.append(leg)
         if ok:
-            out.append({"id": tpl["id"], "name": tpl["name"], "note": tpl["note"], "legs": legs})
-    # Two templates can land on the same strikes in a thin chain: show each set once
+            out.append({"id": tpl["id"], "name": tpl["name"], "note": tpl["note"], "legs": legs, "smart": bool(tpl.get("smart"))})
+    return out
+
+
+def dedupe_strategies(strategies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Two templates can land on the same strikes: show each set once (the first, i.e. the smart one)."""
     seen, unique = set(), []
-    for s in out:
+    for s in strategies:
         key = tuple((l["action"], l["type"], l["strike"]) for l in s["legs"])
         if key not in seen:
             seen.add(key)
             unique.append(s)
     return unique
+
+
+def hedge_candidates(chain: List[Dict], opt_type: str, sell_strike: float,
+                     count: int = HEDGE_SCAN_COUNT, min_delta: float = HEDGE_MIN_DELTA) -> List[Dict]:
+    """The next `count` strikes beyond the sold one that still have a real price."""
+    side = _side(opt_type)
+    rows = [r for r in chain if r.get(f"{side}_ltp", 0) > 0 and r.get(f"{side}_token")
+            and abs(r.get(f"{side}_delta") or 0) >= min_delta]
+    if opt_type == "PE":
+        rows = sorted((r for r in rows if r["strike"] < sell_strike), key=lambda r: -r["strike"])
+    else:
+        rows = sorted((r for r in rows if r["strike"] > sell_strike), key=lambda r: r["strike"])
+    return rows[:count]
+
+
+def score_hedges(sell_row: Dict, opt_type: str, cands: List[Dict], lot: int,
+                 margins: Dict[float, Optional[float]], tolerance: float = HEDGE_ROI_TOLERANCE) -> Dict[str, Any]:
+    """
+    For a fixed sold strike, compare every hedge: credit, max loss, margin, ROI.
+    Recommended = the closest hedge (most protection) whose ROI is within `tolerance`
+    of the best ROI. When margin is missing for any of them, ROI falls back to return
+    on risk (credit / max loss), so every row is compared on the same basis.
+    """
+    side = _side(opt_type)
+    sell_ltp = sell_row.get(f"{side}_ltp") or 0
+    rows = []
+    for c in cands:
+        credit = sell_ltp - (c.get(f"{side}_ltp") or 0)
+        width = abs(sell_row["strike"] - c["strike"])
+        if credit <= 0 or width <= credit:
+            continue
+        rows.append({
+            "strike": c["strike"], "token": c.get(f"{side}_token"), "ltp": c.get(f"{side}_ltp"),
+            "delta": abs(c.get(f"{side}_delta") or 0), "credit": round(credit, 2), "width": width,
+            "max_profit": round(credit * lot, 2), "max_loss": round((width - credit) * lot, 2),
+            "margin": margins.get(c["strike"]),
+        })
+    basis = "margin" if rows and all(r["margin"] for r in rows) else "risk"
+    for r in rows:
+        r["roi"] = r["max_profit"] / (r["margin"] if basis == "margin" else r["max_loss"]) * 100
+    best = max((r["roi"] for r in rows), default=None)
+    rec = next((r["strike"] for r in rows if best is not None and r["roi"] >= best * tolerance), None)
+    for r in rows:
+        r["recommended"] = r["strike"] == rec
+        r["roi"] = round(r["roi"], 3)
+    return {"type": opt_type, "sell_strike": sell_row["strike"], "basis": basis, "tolerance": tolerance,
+            "best_roi": round(best, 3) if best is not None else None, "recommended": rec, "rows": rows}
+
+
+def _ncdf(x: float) -> float:
+    return (1.0 + math.erf(x / math.sqrt(2.0))) / 2.0
+
+
+def expiry_chain(options: List[Dict], prices: Dict[str, float], oi: Dict[str, float],
+                 spot: float, iv: float, t_years: float, width: float = 0.08) -> List[Dict]:
+    """
+    Every strike of the expiry within ±width of spot (the dashboard chain is only ±15 strikes,
+    too narrow for 0.02Δ hedges), with deltas to 4 decimals from the ATM IV.
+    """
+    if not spot:
+        return []
+    rows: Dict[float, Dict] = {}
+    for o in options:
+        try:
+            strike = float(o.get("strike", 0)) / 100.0
+        except (TypeError, ValueError):
+            continue
+        if abs(strike - spot) > spot * width:
+            continue
+        sym = o.get("symbol", "")
+        side = "call" if sym.endswith("CE") else "put" if sym.endswith("PE") else None
+        if not side or not o.get("token"):
+            continue
+        r = rows.setdefault(strike, {"strike": strike, "call_token": "", "put_token": "", "call_ltp": 0, "put_ltp": 0})
+        r[f"{side}_token"] = o["token"]
+        r[f"{side}_ltp"] = prices.get(o["token"], 0) or 0
+        r[f"{side}_oi"] = oi.get(o["token"], 0) or 0
+    sqrt_t = math.sqrt(t_years) if t_years > 0 else 0.0
+    out = []
+    for strike in sorted(rows):
+        r = rows[strike]
+        if sqrt_t > 0 and iv > 0:
+            d1 = (math.log(spot / strike) + 0.5 * iv * iv * t_years) / (iv * sqrt_t)
+            r["call_delta"] = round(_ncdf(d1), 4)
+            r["put_delta"] = round(_ncdf(d1) - 1.0, 4)
+        else:
+            r["call_delta"] = 1.0 if spot > strike else 0.0
+            r["put_delta"] = 0.0 if spot > strike else -1.0
+        out.append(r)
+    return out
 
 
 def instrument_map(options: List[Dict]) -> Dict[str, Dict]:

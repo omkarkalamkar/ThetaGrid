@@ -1542,3 +1542,17 @@ body::before {
 .pb-order-qty { grid-column: 2; font-size: 11px; color: #6b7280; }
 .pb-confirm-sum { font-size: 12px; font-weight: 600; color: #0f172a; }
 @media (max-width: 560px) { .pb-card-grid { grid-template-columns: repeat(3, 1fr); } }
+.pb-smart, .pb-best { margin-left: 6px; font-size: 9px; font-weight: 800; padding: 2px 5px; border-radius: 4px; vertical-align: middle; letter-spacing: 0.3px; }
+.pb-smart { color: #1d4ed8; background: #dbeafe; }
+.pb-best { color: #047857; background: #d1fae5; }
+.pb-hs { border: 1px solid #e7e9ee; border-radius: 10px; padding: 8px; }
+.pb-hs-title { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 12px; font-weight: 700; color: #0f172a; margin-bottom: 4px; }
+.pb-hs-title span { font-size: 10px; font-weight: 500; color: #6b7280; }
+.pb-hs table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-family: var(--font-mono); }
+.pb-hs th { font-family: var(--font-sans, inherit); font-size: 9.5px; color: #6b7280; font-weight: 600; text-transform: uppercase; text-align: right; padding: 3px 4px; }
+.pb-hs th:first-child, .pb-hs td:first-child { text-align: left; }
+.pb-hs td { padding: 6px 4px; text-align: right; border-top: 1px solid #f1f5f9; color: #334155; white-space: nowrap; }
+.pb-hs tr { cursor: pointer; }
+.pb-hs tbody tr:hover { background: #f8fafc; }
+.pb-hs tr.cur td { background: #eff6ff; color: #0f172a; font-weight: 700; }
+.pb-hs-foot, .pb-hs-empty { font-size: 10.5px; color: #6b7280; margin-top: 4px; }

@@ -71,7 +71,7 @@ function StrategyCard({ s, legs, a, lotSize, margin, onOpen }) {
   return (
     <button className="pb-card" onClick={onOpen}>
       <div className="pb-card-head">
-        <span className="pb-card-name">{s.name}</span>
+        <span className="pb-card-name">{s.name}{s.smart && <span className="pb-smart">SMART</span>}</span>
         <span className="pb-card-legs">{legs.map(legText).join(' · ')}</span>
       </div>
       <div className="pb-card-note">{s.note}</div>
@@ -95,6 +95,49 @@ function Stepper({ value, onChange, min = 1, max = 50 }) {
       <button onClick={() => onChange(Math.max(min, value - 1))} disabled={value <= min} aria-label="Less">−</button>
       <span>{value}</span>
       <button onClick={() => onChange(Math.min(max, value + 1))} disabled={value >= max} aria-label="More">+</button>
+    </div>
+  )
+}
+
+// Every hedge for one sold strike, so the trade-off between ROI and protection is visible
+function HedgeScan({ index, type, sellStrike, hedgeStrike, onPick }) {
+  const [scan, setScan] = useState(null)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    let alive = true
+    setScan(null)
+    const load = () => adminFetch(`/trade/hedges/${index}?type=${type}&strike=${sellStrike}`)
+      .then(d => { if (alive) { setScan(d); setError(null) } })
+      .catch(e => { if (alive) setError(e.message) })
+    load()
+    const id = setInterval(load, 30000)
+    return () => { alive = false; clearInterval(id) }
+  }, [index, type, sellStrike])
+
+  if (error) return <div className="pb-msg warn">Hedge scan: {error}</div>
+  if (!scan) return <div className="pb-hs-empty">Checking hedges for {pts(sellStrike)} {type}…</div>
+  if (!scan.rows.length) return null
+  return (
+    <div className="pb-hs">
+      <div className="pb-hs-title">
+        Hedge for {pts(sellStrike)} {type}
+        <span>{scan.basis === 'margin' ? 'ROI on margin, per lot' : 'Margin unavailable: return on risk'}</span>
+      </div>
+      <table>
+        <thead><tr><th>Hedge</th><th>Δ</th><th>Credit</th><th>Max loss</th><th>ROI</th></tr></thead>
+        <tbody>
+          {scan.rows.map(r => (
+            <tr key={r.strike} className={`${r.strike === hedgeStrike ? 'cur' : ''}`} onClick={() => onPick(r.strike)}>
+              <td>{pts(r.strike)}{r.recommended && <span className="pb-best">BEST</span>}</td>
+              <td>{r.delta.toFixed(3)}</td>
+              <td>{r.credit.toFixed(2)}</td>
+              <td>{inr(r.max_loss)}</td>
+              <td><b>{r.roi.toFixed(2)}%</b></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="pb-hs-foot">BEST = the closest hedge within {Math.round((1 - scan.tolerance) * 100)}% of the top ROI ({scan.best_roi?.toFixed(2)}%). Tap a row to use it.</div>
     </div>
   )
 }
@@ -202,11 +245,26 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
                   </div>
                   <div className="pb-leg-px">
                     <span>{l.ltp ? l.ltp.toFixed(2) : '—'}</span>
-                    <small>Δ {l.delta != null ? Math.abs(l.delta).toFixed(2) : '—'}</small>
+                    <small>Δ {l.delta != null ? Math.abs(l.delta).toFixed(3) : '—'}</small>
                   </div>
                 </div>
               ))}
             </div>
+
+            {live.filter(l => l.action === 'SELL').map(sl => {
+              const hedge = live.find(l => l.action === 'BUY' && l.type === sl.type)
+              if (!hedge) return null
+              return (
+                <HedgeScan
+                  key={`${sl.type}-${sl.strike}`}
+                  index={data.index}
+                  type={sl.type}
+                  sellStrike={sl.strike}
+                  hedgeStrike={hedge.strike}
+                  onPick={(k) => setLegs(ls => ls.map(l => (l.action === 'BUY' && l.type === sl.type ? { ...l, strike: k } : l)))}
+                />
+              )
+            })}
 
             <div className="pb-lots">
               <span>Lots</span>
