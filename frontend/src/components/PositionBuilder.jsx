@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { adminFetch, AuthError, getAdminToken } from '../api'
 import AdminTokenForm from './AdminTokenForm'
-import { resolveLegs, analyse, legsKey, legTags } from '../strategy'
+import { resolveLegs, analyse, legsKey, legTags, probabilityLadder } from '../strategy'
 
 const inr = (v) => {
   if (v == null || Number.isNaN(v)) return '—'
@@ -157,6 +157,40 @@ function StrategyCard({ s, legs, a, lotSize, margin, onOpen }) {
       <Tags tags={s.tags} />
       <div className="pb-card-foot">per lot · tap to edit and place</div>
     </button>
+  )
+}
+
+// Same setup at every probability from 96% down to 85%: less probability, more premium
+function ProbabilityLadder({ rows, lotSize, margins, onOpen }) {
+  if (!rows.length) return null
+  const strikesOf = (legs, action) => legs.filter(l => l.action === action).map(l => `${pts(l.strike)}${l.type === 'CE' ? 'C' : 'P'}`).join(' ')
+  return (
+    <div className="pb-hs pb-ladder">
+      <div className="pb-hs-title">
+        By probability
+        <span>chance the sold strike expires worthless · per lot</span>
+      </div>
+      <table>
+        <thead><tr><th>Prob</th><th>Sell</th><th>Hedge</th><th>Profit</th><th>Loss</th><th>ROI</th></tr></thead>
+        <tbody>
+          {rows.map(r => {
+            const m = margins.get(r.live, 1)
+            const roi = r.a && m?.required ? (r.a.maxProfit * lotSize) / m.required * 100 : null
+            return (
+              <tr key={r.key} onClick={() => onOpen(r)}>
+                <td><b>{Math.round(r.prob * 100)}%</b></td>
+                <td>{strikesOf(r.legs, 'SELL')}</td>
+                <td>{strikesOf(r.legs, 'BUY')}</td>
+                <td style={{ color: '#047857' }}>{r.a ? inr(r.a.maxProfit * lotSize) : '…'}</td>
+                <td style={{ color: '#b91c1c' }}>{r.a?.maxLoss != null ? inr(r.a.maxLoss * lotSize) : '—'}</td>
+                <td>{pct(roi, 2)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <div className="pb-hs-foot">Hedge at about 0.4× the sold delta. Tap a row to change the hedge, see margin and place.</div>
+    </div>
   )
 }
 
@@ -487,9 +521,26 @@ export default function PositionBuilder({ adminRequired, isConfigured, onLoginCl
     })
   }, [data, index])
 
+  const ladder = useMemo(() => {
+    if (!data || data.index !== index) return []
+    const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years }
+    return probabilityLadder(data.chain, ctx, data.bias).map(r => {
+      const live = resolveLegs(r.legs, data.chain)
+      return { ...r, live, a: analyse(live, ctx), key: legsKey(r.legs) }
+    })
+  }, [data, index])
+
   useEffect(() => {
     for (const c of cards) if (c.legs.every(l => l.token)) margins.request(c.legs, 1)
-  }, [cards.map(c => legsKey(c.legs)).join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
+    for (const r of ladder) if (r.live.every(l => l.token)) margins.request(r.live, 1)
+  }, [[...cards.map(c => legsKey(c.legs)), ...ladder.map(r => r.key)].join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openLadder = (r) => setOpen({
+    id: `pop-${r.key}`,
+    name: `${Math.round(r.prob * 100)}% probability`,
+    note: 'Sold strike picked for its chance of expiring worthless; hedge at about 0.4× its delta',
+    legs: r.legs,
+  })
 
   if (!isConfigured) return (
     <div className="pb-empty">
@@ -546,6 +597,7 @@ export default function PositionBuilder({ adminRequired, isConfigured, onLoginCl
         {cards.map(({ s, legs, a }) => (
           <StrategyCard key={s.id} s={s} legs={legs} a={a} lotSize={data.lot_size} margin={margins.get(legs, 1)} onOpen={() => setOpen(s)} />
         ))}
+        {data && cards.length > 0 && <ProbabilityLadder rows={ladder} lotSize={data.lot_size} margins={margins} onOpen={openLadder} />}
       </div>
 
       {open && data && (

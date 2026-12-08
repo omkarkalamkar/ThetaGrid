@@ -1638,3 +1638,5 @@ body::before {
 .pd-ai-inv { font-size: 11px; color: #92400e; margin-top: 3px; }
 .pos-actions button.exit-all { background: #dc2626; color: #fff; border-color: #dc2626; font-weight: 700; }
 .ex-group { font-size: 11px; font-weight: 700; color: #475569; margin: 2px 0 4px; }
+.pb-ladder { margin-top: 10px; background: #fff; }
+.pb-ladder td:nth-child(2), .pb-ladder td:nth-child(3) { font-size: 11px; }

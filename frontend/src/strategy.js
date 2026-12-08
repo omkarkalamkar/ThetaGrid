@@ -32,7 +32,7 @@ export function payoffAt(legs, s) {
 }
 
 // P(S_T < x) under a lognormal with the ATM IV (no drift)
-function probBelow(x, spot, iv, t) {
+export function probBelow(x, spot, iv, t) {
   if (x <= 0) return 0
   const sd = iv * Math.sqrt(t)
   if (!(sd > 0)) return x > spot ? 1 : 0
@@ -107,6 +107,55 @@ export function legTags(legs, walls, spot, em) {
       const outside = l.type === 'PE' ? l.strike <= edge : l.strike >= edge
       out.push({ kind: 'em', ok: outside, text: `${outside ? 'Outside' : 'Inside'} 1σ move (${Math.round(edge).toLocaleString('en-IN')})` })
     }
+  }
+  return out
+}
+
+// Probability ladder: for each target (96% .. 85%), sell the strike whose chance of expiring
+// out of the money is closest to it, with a hedge further out at about 0.4x the sold delta.
+// For both sides (neutral) each side gets half the miss, so the condor as a whole hits the target.
+export const LADDER_TARGETS = [96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85]
+const HEDGE_RATIO = 0.4
+
+export function probabilityLadder(chain, ctx, bias, targets = LADDER_TARGETS) {
+  const iv = (ctx.ivPct || 0) / 100
+  if (!(iv > 0 && ctx.tYears > 0 && ctx.spot > 0) || !chain?.length) return []
+  const types = bias === 'bullish' ? ['PE'] : bias === 'bearish' ? ['CE'] : ['PE', 'CE']
+  const rows = {}
+  for (const t of types) {
+    const side = t === 'CE' ? 'call' : 'put'
+    rows[t] = chain
+      .filter(r => r[`${side}_ltp`] > 0 && r[`${side}_token`])
+      .map(r => {
+        const below = probBelow(r.strike, ctx.spot, iv, ctx.tYears)
+        return { strike: r.strike, delta: Math.abs(r[`${side}_delta`] || 0), otm: t === 'CE' ? below : 1 - below }
+      })
+  }
+  const out = []
+  const seen = new Set()
+  for (const target of targets) {
+    const per = 1 - (1 - target / 100) / types.length
+    const legs = []
+    const otm = {}
+    let ok = true
+    for (const t of types) {
+      const rs = rows[t]
+      if (!rs.length) { ok = false; break }
+      const sell = rs.reduce((b, r) => (Math.abs(r.otm - per) < Math.abs(b.otm - per) ? r : b))
+      const beyond = rs.filter(r => (t === 'PE' ? r.strike < sell.strike : r.strike > sell.strike))
+      if (!beyond.length) { ok = false; break }
+      const want = Math.max(0.01, sell.delta * HEDGE_RATIO)
+      const hedge = beyond.reduce((b, r) => (Math.abs(r.delta - want) < Math.abs(b.delta - want) ? r : b))
+      legs.push({ action: 'SELL', type: t, strike: sell.strike }, { action: 'BUY', type: t, strike: hedge.strike })
+      otm[t] = sell.otm
+    }
+    if (!ok) continue
+    legs.sort((x, y) => (x.action === y.action ? 0 : x.action === 'SELL' ? -1 : 1))
+    const key = legsKey(legs)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const prob = types.reduce((p, t) => p - (1 - otm[t]), 1)
+    out.push({ target, prob, legs })
   }
   return out
 }
