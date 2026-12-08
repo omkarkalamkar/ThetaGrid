@@ -1368,6 +1368,83 @@ async def trade_execute(req: TradeRequest, _: bool = Depends(require_admin)):
     return result
 
 
+# ---------- Exit all ----------
+EXIT_MAX_LOTS = 1000  # exits only reduce risk; the freeze-quantity slicing still applies
+
+
+async def _exit_plan() -> Dict[str, Any]:
+    """Orders that flatten every open NIFTY/SENSEX option position, grouped by index and product."""
+    _reset_positions_cache()
+    pos = await get_positions(True)
+    if pos.get("status") != "success":
+        raise HTTPException(status_code=502, detail=pos.get("message") or "Could not read positions")
+    instruments = trade.instrument_map(smart_client.nifty_options + smart_client.sensex_options)
+    legs = doctor.parse_legs(pos["data"], instruments, live_engine.live_prices)
+    known = {l["token"] for l in legs}
+    skipped = [p.get("tradingsymbol") for p in pos["data"]
+               if int(float(p.get("netqty") or 0)) != 0 and str(p.get("symboltoken")) not in known]
+    groups: Dict[str, Dict[str, Any]] = {}
+    for l in legs:
+        if l["lots"] < 1:
+            skipped.append(l["symbol"] + " (part lot)")
+            continue
+        g = groups.setdefault(f"{l['index']}|{l['product']}", {"index": l["index"], "product": l["product"], "legs": []})
+        g["legs"].append({"token": l["token"], "symbol": l["symbol"], "action": "BUY" if l["qty"] < 0 else "SELL",
+                          "lots": l["lots"], "qty": abs(l["qty"]), "ltp": l["ltp"]})
+    pnl = sum(float(p.get("pnl") or 0) for p in pos["data"] if int(float(p.get("netqty") or 0)) != 0)
+    plan = sorted(groups.values(), key=lambda g: (g["index"], g["product"]))
+    sig = "|".join(sorted(f"{l['token']}:{l['action']}:{l['lots']}" for g in plan for l in g["legs"]))
+    return {"groups": plan, "skipped": skipped, "open_pnl": round(pnl, 2), "signature": sig}
+
+
+class ExitAllRequest(BaseModel):
+    signature: str
+    client_ref: Optional[str] = None
+
+
+@app.get("/api/trade/exit-all")
+async def exit_all_preview(_: bool = Depends(require_admin)):
+    _broker_ready()
+    plan = await _exit_plan()
+    plan["market_open"] = _market_open_for_orders(now_ist())
+    return plan
+
+
+@app.post("/api/trade/exit-all")
+async def exit_all(req: ExitAllRequest, _: bool = Depends(require_admin)):
+    """Close every open option position: in each group the buy-backs go first, then the hedges are sold."""
+    _broker_ready()
+    if not _market_open_for_orders(now_ist()):
+        raise HTTPException(status_code=409, detail="Market is closed")
+    ref = (req.client_ref or "")[:64]
+    if ref and ref in _recent_trades:
+        return _recent_trades[ref]
+    if _trade_lock.locked():
+        raise HTTPException(status_code=409, detail="Another order is being placed")
+    async with _trade_lock:
+        plan = await _exit_plan()
+        if plan["signature"] != req.signature:
+            raise HTTPException(status_code=409, detail="Positions changed since you opened this. Review the list again.")
+        if not plan["groups"]:
+            raise HTTPException(status_code=409, detail="No open positions to exit")
+        results = []
+        for g in plan["groups"]:
+            instruments = trade.instrument_map(_index_options(g["index"]))
+            legs = trade.validate_legs(g["legs"], instruments, max_lots=EXIT_MAX_LOTS)
+            logger.info(f"Exit all {g['index']} {g['product']}: " + ", ".join(f"{l['action']} {l['qty']} {l['symbol']}" for l in legs))
+            r = await trade.OrderExecutor(smart_client.smart_api).execute(
+                legs, trade.EXCHANGE[g["index"]], trade.PRODUCTS[g["product"]], trade.FREEZE_QTY[g["index"]])
+            results.append({"index": g["index"], "product": g["product"], **r})
+    _reset_positions_cache()
+    _funds_cache["data"] = None
+    ok = all(r["ok"] for r in results)
+    out = {"ok": ok, "message": "All positions exited." if ok else "Some orders did not go through. Check below and your positions.",
+           "orders": [o for r in results for o in r["orders"]], "groups": results}
+    if ref:
+        _recent_trades[ref] = out
+    return out
+
+
 # ---------- Position doctor + AI review ----------
 def _market_read(index: str, now: datetime) -> Dict[str, Any]:
     """What the doctor and the AI need about one index."""

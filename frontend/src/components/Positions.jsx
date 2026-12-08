@@ -3,6 +3,7 @@ import { adminFetch, AuthError, getAdminToken, clearAdminToken } from '../api'
 import AdminTokenForm from './AdminTokenForm'
 import Flash from './Flash'
 import PositionDoctor from './PositionDoctor'
+import ExitAll from './ExitAll'
 
 // Angel One returns `netqty` in units (e.g. -75 for one short NIFTY lot),
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
@@ -38,6 +39,7 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
   const [error, setError] = useState(null)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [tokenSaved, setHasToken] = useState(!!getAdminToken())
+  const [showExit, setShowExit] = useState(false)
   // No token needed when the server has ADMIN_TOKEN unset (public mode)
   const hasToken = !adminRequired || tokenSaved
 
@@ -228,6 +230,7 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
           <span className={`pos-live ${isRefreshing ? 'busy' : ''}`} title={isRefreshing ? 'Refreshing' : 'Live, updates every 3s'} />
         </div>
         <div className="pos-actions">
+          {open.length > 0 && <button className="exit-all" onClick={() => setShowExit(true)}>Exit all</button>}
           <button onClick={onLoginClick}>Switch</button>
           <button className="danger" onClick={handleLogout}>Logout</button>
           {adminRequired && <button onClick={lockDashboard} title="Forget the admin token in this browser">Lock</button>}
@@ -257,6 +260,7 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
       </div>
 
       <PositionDoctor openCount={open.length} />
+      {showExit && <ExitAll onClose={() => setShowExit(false)} onDone={fetchPositions} />}
 
       <div className="pos-list">
         {open.length === 0 && <div className="pos-empty">No open positions</div>}
