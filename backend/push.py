@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger("thetagrid.push")
 
 KINDS = ("pcr", "straddle", "level", "closing", "pnl", "doctor")
-CONTACT = os.getenv("PUSH_CONTACT", "mailto:alerts@thetagrid.invalid")
+CONTACT = os.getenv("PUSH_CONTACT", "https://thetagrid.peerpays.in")  # Apple rejects a fake mailto
 
 
 def _b64url(b: bytes) -> str:
