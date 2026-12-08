@@ -163,33 +163,28 @@ function StrategyCard({ s, legs, a, lotSize, margin, onOpen }) {
 // Same setup at every probability from 96% down to 85%: less probability, more premium
 function ProbabilityLadder({ rows, lotSize, margins, onOpen }) {
   if (!rows.length) return null
-  const strikesOf = (legs, action) => legs.filter(l => l.action === action).map(l => `${pts(l.strike)}${l.type === 'CE' ? 'C' : 'P'}`).join(' ')
+  const strikesOf = (legs, action) => legs.filter(l => l.action === action).map(l => `${pts(l.strike)}${l.type === 'CE' ? 'C' : 'P'}`).join(' · ')
   return (
-    <div className="pb-hs pb-ladder">
-      <div className="pb-hs-title">
-        By probability
-        <span>chance the sold strike expires worthless · per lot</span>
-      </div>
+    <div className="pb-ladder">
+      <div className="pb-ladder-title">By probability <span>per lot · tap a row to edit</span></div>
       <table>
-        <thead><tr><th>Prob</th><th>Sell</th><th>Hedge</th><th>Profit</th><th>Loss</th><th>ROI</th></tr></thead>
+        <thead><tr><th>Prob</th><th>Sell / hedge</th><th>Profit / loss</th><th>ROI</th></tr></thead>
         <tbody>
           {rows.map(r => {
             const m = margins.get(r.live, 1)
             const roi = r.a && m?.required ? (r.a.maxProfit * lotSize) / m.required * 100 : null
             return (
               <tr key={r.key} onClick={() => onOpen(r)}>
-                <td><b>{Math.round(r.prob * 100)}%</b></td>
-                <td>{strikesOf(r.legs, 'SELL')}</td>
-                <td>{strikesOf(r.legs, 'BUY')}</td>
-                <td style={{ color: '#047857' }}>{r.a ? inr(r.a.maxProfit * lotSize) : '…'}</td>
-                <td style={{ color: '#b91c1c' }}>{r.a?.maxLoss != null ? inr(r.a.maxLoss * lotSize) : '—'}</td>
+                <td className="pl-prob">{Math.round(r.prob * 100)}%</td>
+                <td><div>S {strikesOf(r.legs, 'SELL')}</div><div className="pl-sub">B {strikesOf(r.legs, 'BUY')}</div></td>
+                <td><div className="pl-pos">{r.a ? inr(r.a.maxProfit * lotSize) : '…'}</div><div className="pl-neg">{r.a?.maxLoss != null ? inr(r.a.maxLoss * lotSize) : '—'}</div></td>
                 <td>{pct(roi, 2)}</td>
               </tr>
             )
           })}
         </tbody>
       </table>
-      <div className="pb-hs-foot">Hedge at about 0.4× the sold delta. Tap a row to change the hedge, see margin and place.</div>
+      <div className="pb-ladder-foot">Prob = chance the sold strike expires worthless. Hedge at about 0.4× the sold delta.</div>
     </div>
   )
 }

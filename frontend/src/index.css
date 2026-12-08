@@ -1638,5 +1638,22 @@ body::before {
 .pd-ai-inv { font-size: 11px; color: #92400e; margin-top: 3px; }
 .pos-actions button.exit-all { background: #dc2626; color: #fff; border-color: #dc2626; font-weight: 700; }
 .ex-group { font-size: 11px; font-weight: 700; color: #475569; margin: 2px 0 4px; }
-.pb-ladder { margin-top: 10px; background: #fff; }
-.pb-ladder td:nth-child(2), .pb-ladder td:nth-child(3) { font-size: 11px; }
+.pb-ladder { margin-top: 10px; background: #fff; border: 1px solid #e7e9ee; border-radius: 10px; padding: 8px; max-width: 100%; box-sizing: border-box; overflow: hidden; flex-shrink: 0; }
+.pb-ladder-title { font-size: 12px; font-weight: 700; color: #0f172a; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.pb-ladder-title span { font-size: 10px; font-weight: 500; color: #6b7280; }
+.pb-ladder table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; font-family: var(--font-mono); }
+.pb-ladder th { font-family: var(--font-sans, inherit); font-size: 9.5px; color: #6b7280; font-weight: 600; text-transform: uppercase; text-align: right; padding: 3px 3px; }
+.pb-ladder th:nth-child(1) { width: 15%; text-align: left; }
+.pb-ladder th:nth-child(2) { width: 45%; text-align: left; }
+.pb-ladder th:nth-child(3) { width: 24%; }
+.pb-ladder th:nth-child(4) { width: 16%; }
+.pb-ladder td { padding: 6px 3px; text-align: right; border-top: 1px solid #f1f5f9; color: #334155; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+.pb-ladder td:nth-child(1), .pb-ladder td:nth-child(2) { text-align: left; }
+.pb-ladder td div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pb-ladder tr { cursor: pointer; }
+.pb-ladder tbody tr:hover { background: #f8fafc; }
+.pb-ladder .pl-prob { font-weight: 700; color: #0f172a; font-size: 12px; }
+.pb-ladder .pl-sub { color: #6b7280; }
+.pb-ladder .pl-pos { color: #047857; }
+.pb-ladder .pl-neg { color: #b91c1c; }
+.pb-ladder-foot { font-size: 10.5px; color: #6b7280; margin-top: 4px; }
