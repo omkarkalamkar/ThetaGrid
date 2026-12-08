@@ -1072,8 +1072,13 @@ def _india_holiday_today(now: datetime) -> bool:
                for e in events.upcoming_events(1)["events"])
 
 
+# Orders are allowed until 15:40 (set ORDER_CLOSE=HH:MM in .env to change); the broker has the final say
+ORDER_CLOSE = tuple(int(x) for x in os.getenv("ORDER_CLOSE", "15:40").split(":"))
+
+
 def _market_open_for_orders(now: datetime) -> bool:
-    return in_market_hours(now) and not _india_holiday_today(now)
+    return (is_trading_day(now) and MARKET_OPEN <= _hm(now) < ORDER_CLOSE
+            and not _india_holiday_today(now))
 
 
 def _index_options(index: str) -> List[Dict]:
