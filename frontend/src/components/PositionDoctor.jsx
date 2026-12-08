@@ -150,7 +150,7 @@ function SideDetail({ side, ai, marketOpen, onAction, onClose }) {
           {m.short_strike != null && (
             <div className="pd-metrics">
               <div><span>Sold Δ</span><b>{m.short_delta?.toFixed(3) ?? '—'}</b></div>
-              <div><span>Distance</span><b>{pts(m.distance)} · {m.sigma ?? '—'}σ</b></div>
+              <div><span>Away</span><b>{m.distance_pct != null ? `${m.distance_pct.toFixed(2)}%` : '—'} · {pts(m.distance)} pts</b></div>
               <div><span>Premium</span><b>{m.premium_mult != null ? `${m.premium_mult}×` : '—'}</b></div>
               <div><span>Captured</span><b>{m.captured != null ? `${Math.round(m.captured * 100)}%` : '—'}</b></div>
               {m.max_loss != null && <div><span>Max loss</span><b>{inr(m.max_loss)}</b></div>}
@@ -299,7 +299,7 @@ export default function PositionDoctor({ openCount }) {
               <span className={s.metrics.pnl >= 0 ? 'up' : 'down'}>{inr(s.metrics.pnl)}</span>
             </div>
             <div className="pd-side-why">
-              {ai ? <><b>🤖 {AI_ACTION[ai.action]}:</b> {ai.headline}</> : first ? first.text : `Hold · ${s.metrics.sigma ?? '—'}σ away`}
+              {ai ? <><b>🤖 {AI_ACTION[ai.action]}:</b> {ai.headline}</> : first ? first.text : `Hold · ${s.metrics.distance_pct != null ? s.metrics.distance_pct.toFixed(2) : '—'}% away`}
             </div>
           </button>
         )

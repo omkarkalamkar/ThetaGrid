@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import StraddleChart from './StraddleChart'
 import PCRChart, { PCRHeader } from './PCRChart'
 import OIBuildupPanel from './OIBuildupPanel'
@@ -96,6 +97,28 @@ function LevelsTable({ n, s }) {
   )
 }
 
+// Tap a chart to see it full screen (rotate the phone for a wider view)
+function Zoomable({ title, children }) {
+  const [big, setBig] = useState(false)
+  return (
+    <>
+      <div className="m-zoomable" onClick={() => setBig(true)}>
+        {children}
+        <span className="m-zoom-hint" aria-hidden>⤢</span>
+      </div>
+      {big && (
+        <div className="m-zoom">
+          <div className="m-zoom-head">
+            <span>{title}</span>
+            <button onClick={() => setBig(false)} aria-label="Close">×</button>
+          </div>
+          <div className="m-zoom-body">{children}</div>
+        </div>
+      )}
+    </>
+  )
+}
+
 function Page({ children }) {
   return <div className="m-page">{children}</div>
 }
@@ -123,25 +146,45 @@ export default function MobileDashboard({
         title={<>PCR (OI)<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></>}
         right={<PCRHeader history={pcrHistory} marketData={marketData} />}
       >
-        <div className="m-fill-body"><PCRChart history={pcrHistory} /></div>
+        <div className="m-fill-body">
+          <Zoomable title="PCR (OI) · NIFTY & SENSEX"><PCRChart history={pcrHistory} /></Zoomable>
+        </div>
       </Section>
     </Page>
   )
 
-  if (page === 'charts') return (
-    <Page>
-      {['NIFTY', 'SENSEX'].map(i => (
+  if (page === 'charts') {
+    const prem = idxData?.straddle_premium
+    const above = prem && idxData?.vwap && prem > idxData.vwap
+    return (
+      <Page>
+        <div className="m-page-switch"><IndexSwitch value={idx} onChange={onSelectIndex} /></div>
         <Section
-          key={i}
           className="m-fill"
-          title={<>{i} Straddle<SessionTag date={sessionInfo.straddle[i]} /></>}
-          right={<span className="m-big-num">{marketData?.[i.toLowerCase()]?.straddle_premium ? num(marketData[i.toLowerCase()].straddle_premium, 1) : '—'}</span>}
+          title={<>{idx} Straddle<SessionTag date={sessionInfo.straddle[idx]} /></>}
+          right={
+            <span className="m-big-num">
+              {prem ? num(prem, 1) : '—'}
+              {idxData?.vwap ? <span className="m-vwap" style={{ color: above ? '#dc2626' : '#059669' }}>{above ? '▲' : '▼'} VWAP {num(idxData.vwap, 1)}</span> : null}
+            </span>
+          }
         >
-          <div className="m-fill-body"><StraddleChart data={straddleHistory[i]} index={i} watermark={false} /></div>
+          <div className="m-fill-body">
+            <Zoomable title={`${idx} Straddle`}><StraddleChart data={straddleHistory[idx]} index={idx} watermark={false} /></Zoomable>
+          </div>
         </Section>
-      ))}
-    </Page>
-  )
+        <Section
+          className="m-fill m-fill-lg"
+          title={<>{idx} PCR (OI)<SessionTag date={sessionInfo.pcr[idx]} /></>}
+          right={<span className="m-big-num">{idxData?.pcr != null ? Number(idxData.pcr).toFixed(2) : '—'}</span>}
+        >
+          <div className="m-fill-body">
+            <Zoomable title={`${idx} PCR (OI)`}><PCRChart history={pcrHistory} only={idx} /></Zoomable>
+          </div>
+        </Section>
+      </Page>
+    )
+  }
 
   if (page === 'oi') return (
     <Page>

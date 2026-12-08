@@ -50,14 +50,15 @@ export function PCRHeader({ history, marketData }) {
   )
 }
 
-export default function PCRChart({ history }) {
+export default function PCRChart({ history, only }) {
+  const series = only ? SERIES.filter(s => s.key === only) : SERIES
   const chartData = useMemo(() => {
     // Union of minutes across both indices so the lines share one time axis
     const minutes = [...new Set(
-      SERIES.flatMap(s => (history[s.key] || []).map(p => p.time.substring(0, 5)))
+      series.flatMap(s => (history[s.key] || []).map(p => p.time.substring(0, 5)))
     )].sort()
 
-    const datasets = SERIES.map(s => {
+    const datasets = series.map(s => {
       const byMinute = new Map((history[s.key] || []).map(p => [p.time.substring(0, 5), p]))
       return {
         label: s.key,
@@ -85,7 +86,7 @@ export default function PCRChart({ history }) {
     })
 
     return { labels: minutes, datasets }
-  }, [history])
+  }, [history, only]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const options = useMemo(() => ({
     responsive: true,
@@ -94,6 +95,7 @@ export default function PCRChart({ history }) {
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: {
+        display: !only,
         position: 'top',
         labels: {
           usePointStyle: true, boxWidth: 6, boxHeight: 6, padding: 8,
@@ -127,7 +129,7 @@ export default function PCRChart({ history }) {
         grace: '5%',
       },
     },
-  }), [])
+  }), [only])
 
   const hasData = chartData.labels.length > 0
   return (

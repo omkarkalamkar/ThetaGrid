@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { pushSupport, currentSubscription, enablePush, disablePush, syncPush, testPush, isIOS } from '../push'
 
 const PREFS_KEY = 'thetagrid_alert_prefs'
 const LOG_KEY = 'thetagrid_alert_log'
@@ -11,7 +12,7 @@ export const TONE = {
   info: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe', icon: '●' },
 }
 
-const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true }
+const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true, pnl: true, doctor: true }
 
 export function loadPrefs() {
   try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') } } catch { return DEFAULT_PREFS }
@@ -108,7 +109,32 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
     if (next) onOpen()
   }
 
-  const set = (k) => (v) => onPrefsChange({ ...prefs, [k]: v })
+  const [push, setPush] = useState({ support: pushSupport(), on: false, busy: false, msg: null })
+  useEffect(() => {
+    currentSubscription().then(sub => setPush(p => ({ ...p, on: !!sub }))).catch(() => {})
+  }, [])
+
+  const set = (k) => (v) => {
+    const next = { ...prefs, [k]: v }
+    onPrefsChange(next)
+    if (push.on) syncPush(next).catch(() => {})
+  }
+
+  const togglePush = async (v) => {
+    setPush(p => ({ ...p, busy: true, msg: null }))
+    try {
+      if (v) {
+        await enablePush(prefs)
+        await testPush().catch(() => {})
+        setPush(p => ({ ...p, on: true, busy: false, msg: 'On. A test notification was sent.' }))
+      } else {
+        await disablePush()
+        setPush(p => ({ ...p, on: false, busy: false, msg: null }))
+      }
+    } catch (e) {
+      setPush(p => ({ ...p, busy: false, support: pushSupport(), msg: e.message }))
+    }
+  }
 
   const enableDesktop = async (v) => {
     if (!v) return set('desktop')(false)
@@ -154,14 +180,31 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
           <div style={{ padding: '10px 12px', borderBottom: '1px solid #e2e8f0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
               <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>Seller Alerts</span>
-              <span style={{ fontSize: '10px', color: '#94a3b8' }}>09:15–15:32 IST · tab must be open</span>
+              <span style={{ fontSize: '10px', color: '#94a3b8' }}>09:15–15:32 IST</span>
             </div>
             <Toggle label="Alerts on" checked={prefs.enabled} onChange={set('enabled')} />
             <div style={{ paddingLeft: '10px', borderLeft: '2px solid #f1f5f9', margin: '2px 0' }}>
               <Toggle label="PCR crosses 1.0 / moves fast (15 min)" checked={prefs.pcr} onChange={set('pcr')} disabled={!prefs.enabled} />
-              <Toggle label="Straddle above Day Avg" checked={prefs.straddle} onChange={set('straddle')} disabled={!prefs.enabled} />
+              <Toggle label="Straddle crosses VWAP (up or down)" checked={prefs.straddle} onChange={set('straddle')} disabled={!prefs.enabled} />
               <Toggle label="Spot near / breaks OI support-resistance" checked={prefs.level} onChange={set('level')} disabled={!prefs.enabled} />
               <Toggle label="Closing writers tip (15:25)" checked={prefs.closing} onChange={set('closing')} disabled={!prefs.enabled} />
+              <Toggle label="P&L target / stop-loss hit (phone)" checked={prefs.pnl} onChange={set('pnl')} disabled={!prefs.enabled} />
+              <Toggle label="Position needs action / ready to book (phone)" checked={prefs.doctor} onChange={set('doctor')} disabled={!prefs.enabled} />
+            </div>
+            <div className="push-box">
+              <Toggle
+                label={<b>Phone notifications · even when closed</b>}
+                checked={push.on}
+                onChange={togglePush}
+                disabled={push.busy || push.support !== 'ok'}
+              />
+              {push.support === 'ios-home' && <div className="push-hint">iPhone: tap Share → <b>Add to Home Screen</b>, open ThetaGrid from the home screen, then turn this on.</div>}
+              {push.support === 'denied' && <div className="push-hint">Notifications are blocked for this site. Allow them in {isIOS() ? 'Settings → Notifications → ThetaGrid' : 'the browser site settings'}.</div>}
+              {push.support === 'unsupported' && <div className="push-hint">This browser cannot receive push notifications.</div>}
+              {push.on && (
+                <button className="push-test" disabled={push.busy} onClick={() => testPush().then(() => setPush(p => ({ ...p, msg: 'Test sent.' }))).catch(e => setPush(p => ({ ...p, msg: e.message })))}>Send test</button>
+              )}
+              {push.msg && <div className="push-hint">{push.msg}</div>}
             </div>
             <Toggle label="Sound" checked={prefs.sound} onChange={set('sound')} disabled={!prefs.enabled} />
             <Toggle

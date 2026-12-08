@@ -4,6 +4,7 @@ import AdminTokenForm from './AdminTokenForm'
 import Flash from './Flash'
 import PositionDoctor from './PositionDoctor'
 import ExitAll from './ExitAll'
+import PnlLimits from './PnlLimits'
 
 // Angel One returns `netqty` in units (e.g. -75 for one short NIFTY lot),
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
@@ -33,7 +34,7 @@ function DecayCell({ pos }) {
   )
 }
 
-export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired, liveLtp }) {
+export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired, liveLtp, spots }) {
   const [positions, setPositions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -259,12 +260,14 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
         <div title="Current value of long (hedge) legs"><span>Hedges</span><b>{formatINR(sellerStats.hedgeValue)}</b></div>
       </div>
 
+      <PnlLimits pnl={totalPnL} />
+
       <PositionDoctor openCount={open.length} />
       {showExit && <ExitAll onClose={() => setShowExit(false)} onDone={fetchPositions} />}
 
       <div className="pos-list">
         {open.length === 0 && <div className="pos-empty">No open positions</div>}
-        {open.map((pos, i) => <PositionRow key={pos.symboltoken || i} pos={pos} />)}
+        {open.map((pos, i) => <PositionRow key={pos.symboltoken || i} pos={pos} spots={spots} />)}
         {closed.length > 0 && (
           <details className="pos-closed">
             <summary>
@@ -279,7 +282,16 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
   )
 }
 
-function PositionRow({ pos }) {
+// How far the market is from the strike, in % of spot. Positive = still out of the money.
+function awayPct(pos, spots) {
+  const spot = spots?.[(pos.symbolname || '').toUpperCase()]
+  const strike = parseFloat(pos.strikeprice)
+  if (!spot || !strike || !pos.optiontype) return null
+  const dist = pos.optiontype === 'CE' ? strike - spot : spot - strike
+  return dist / spot * 100
+}
+
+function PositionRow({ pos, spots }) {
   const qty = qtyOf(pos)
   const pnl = parseFloat(pos.pnl || 0)
   const avg = parseFloat(pos.netprice || 0)
@@ -294,6 +306,11 @@ function PositionRow({ pos }) {
           {pos.optiontype && <span className={`pos-opt ${pos.optiontype === 'CE' ? 'ce' : 'pe'}`}>{pos.optiontype}</span>}
           <span className="pos-name">{name}</span>
           {expiry && <span className="pos-exp">{expiry}</span>}
+          {qty !== 0 && (() => {
+            const a = awayPct(pos, spots)
+            if (a == null) return null
+            return <span className={`pos-away ${a < 0 ? 'itm' : a < 1 ? 'near' : ''}`} title="Distance of the strike from spot">{a < 0 ? `ITM ${Math.abs(a).toFixed(2)}%` : `${a.toFixed(2)}% away`}</span>
+          })()}
         </div>
         <div className="pos-meta">
           <span className={`pos-side ${side.toLowerCase()}`}>{side}{qty !== 0 && ` ${Math.abs(qty).toLocaleString('en-IN')}`}</span>

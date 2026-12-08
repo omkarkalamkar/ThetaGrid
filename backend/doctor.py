@@ -149,6 +149,7 @@ def diagnose(side: Dict[str, Any], mkt: Dict[str, Any], now: datetime) -> Dict[s
         ad = abs(short["delta"]) if short["delta"] is not None else None
         credit = sum(-l["qty"] * l["avg"] for l in shorts) - sum(l["qty"] * l["avg"] for l in longs)
         metrics.update(short_strike=short["strike"], short_delta=ad, distance=round(dist, 1),
+                       distance_pct=round(dist / spot * 100, 2) if spot else None,
                        sigma=round(z, 2) if z is not None else None,
                        premium_mult=round(mult, 2) if mult is not None else None,
                        captured=round(captured, 3) if captured is not None else None,

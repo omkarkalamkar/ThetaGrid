@@ -114,15 +114,23 @@ export function evaluateAlerts(state, data, pcrHistory, nowMs, cfg = ALERT_CONFI
       const wasAbove = state.straddleAbove[idx]
       if (prem > avg * (1 + cfg.straddleBuffer)) {
         if (wasAbove === false) {
-          fire(state, out, `straddle-${idx}`, nowMs, cfg.cooldownMs, {
+          fire(state, out, `straddle-up-${idx}`, nowMs, cfg.cooldownMs, {
             type: 'straddle',
             tone: 'risk',
-            title: `${idx} straddle expanding`,
-            message: `Premium ${prem.toFixed(1)} crossed above Day Avg ${avg.toFixed(1)}: volatility rising, risk for sellers`,
+            title: `${idx} straddle crossed above VWAP`,
+            message: `Premium ${prem.toFixed(1)} > VWAP ${avg.toFixed(1)}: volatility rising, risk for sellers`,
           })
         }
         state.straddleAbove[idx] = true
-      } else if (prem < avg) {
+      } else if (prem < avg * (1 - cfg.straddleBuffer)) {
+        if (wasAbove === true) {
+          fire(state, out, `straddle-down-${idx}`, nowMs, cfg.cooldownMs, {
+            type: 'straddle',
+            tone: 'bullish',
+            title: `${idx} straddle back below VWAP`,
+            message: `Premium ${prem.toFixed(1)} < VWAP ${avg.toFixed(1)}: premium decaying again, good for sellers`,
+          })
+        }
         state.straddleAbove[idx] = false
       }
     }

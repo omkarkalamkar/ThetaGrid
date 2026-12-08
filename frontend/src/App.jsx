@@ -499,6 +499,7 @@ function App() {
                 onLoggedOut={refreshStatus}
                 adminRequired={adminRequired}
                 liveLtp={liveLtp}
+                spots={{ NIFTY: marketData?.nifty?.spot, SENSEX: marketData?.sensex?.spot }}
               />
             </div>
 
@@ -524,6 +525,7 @@ function App() {
               onLoggedOut: refreshStatus,
               adminRequired,
               liveLtp,
+              spots: { NIFTY: marketData?.nifty?.spot, SENSEX: marketData?.sensex?.spot },
             }}
           />
         </div>

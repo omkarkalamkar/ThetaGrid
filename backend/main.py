@@ -30,6 +30,8 @@ import events
 import ai_review
 import doctor
 import insights
+import push
+import server_alerts
 import trade
 from persistence import load_persistence, update_persistence
 from smartapi_client import live_engine, smart_client
@@ -674,6 +676,7 @@ async def broadcast_loop():
             record_straddle_history(data, now)
             if not data["demo_mode"]:
                 record_pcr_history(data, now)
+                _push_market_alerts(data)
 
             if now.second % 15 == 0:
                 try:
@@ -778,7 +781,7 @@ async def lifespan(app: FastAPI):
         logger.info("No broker credentials configured. Log in from the dashboard to get live data.")
 
     tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty()),
-             asyncio.create_task(events.refresh_loop())]
+             asyncio.create_task(events.refresh_loop()), asyncio.create_task(guard_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -1432,22 +1435,27 @@ async def exit_all(req: ExitAllRequest, _: bool = Depends(require_admin)):
             raise HTTPException(status_code=409, detail="Positions changed since you opened this. Review the list again.")
         if not plan["groups"]:
             raise HTTPException(status_code=409, detail="No open positions to exit")
-        results = []
-        for g in plan["groups"]:
-            instruments = trade.instrument_map(_index_options(g["index"]))
-            legs = trade.validate_legs(g["legs"], instruments, max_lots=EXIT_MAX_LOTS)
-            logger.info(f"Exit all {g['index']} {g['product']}: " + ", ".join(f"{l['action']} {l['qty']} {l['symbol']}" for l in legs))
-            r = await trade.OrderExecutor(smart_client.smart_api).execute(
-                legs, trade.EXCHANGE[g["index"]], trade.PRODUCTS[g["product"]], trade.FREEZE_QTY[g["index"]])
-            results.append({"index": g["index"], "product": g["product"], **r})
-    _reset_positions_cache()
-    _funds_cache["data"] = None
-    ok = all(r["ok"] for r in results)
-    out = {"ok": ok, "message": "All positions exited." if ok else "Some orders did not go through. Check below and your positions.",
-           "orders": [o for r in results for o in r["orders"]], "groups": results}
+        out = await _execute_exit(plan)
     if ref:
         _recent_trades[ref] = out
     return out
+
+
+async def _execute_exit(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Place the exit orders of a plan. The caller holds _trade_lock."""
+    results = []
+    for g in plan["groups"]:
+        instruments = trade.instrument_map(_index_options(g["index"]))
+        legs = trade.validate_legs(g["legs"], instruments, max_lots=EXIT_MAX_LOTS)
+        logger.info(f"Exit all {g['index']} {g['product']}: " + ", ".join(f"{l['action']} {l['qty']} {l['symbol']}" for l in legs))
+        r = await trade.OrderExecutor(smart_client.smart_api).execute(
+            legs, trade.EXCHANGE[g["index"]], trade.PRODUCTS[g["product"]], trade.FREEZE_QTY[g["index"]])
+        results.append({"index": g["index"], "product": g["product"], **r})
+    _reset_positions_cache()
+    _funds_cache["data"] = None
+    ok = all(r["ok"] for r in results)
+    return {"ok": ok, "message": "All positions exited." if ok else "Some orders did not go through. Check below and your positions.",
+            "orders": [o for r in results for o in r["orders"]], "groups": results}
 
 
 # ---------- Position doctor + AI review ----------
@@ -1592,3 +1600,182 @@ async def websocket_endpoint(websocket: WebSocket):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=BACKEND_PORT, reload=True)
+
+
+# ---------- Phone notifications (web push), P&L limits, background guard ----------
+push_hub = push.PushHub()
+alert_engine = server_alerts.AlertEngine()
+pnl_limits = server_alerts.PnlLimits()
+_doctor_status: Dict[str, str] = {}
+
+
+def _notify(kind: str, title: str, body: str, tag: str, urgent: bool = False):
+    """Send to every subscribed phone in the background; never blocks the caller."""
+    if not push_hub.subs:
+        return
+    asyncio.get_event_loop().run_in_executor(None, push_hub.send, kind, title, body, tag, urgent)
+
+
+def _push_market_alerts(data: Dict[str, Any]):
+    try:
+        for a in alert_engine.evaluate(data, pcr_history, time.time()):
+            logger.info(f"Alert: {a['title']}")
+            _notify(a["kind"], a["title"], a["body"], a["key"], a["urgent"])
+    except Exception as e:
+        logger.warning(f"Market alerts failed: {e}")
+
+
+def _live_pnl(positions: List[Dict]) -> Dict[str, Any]:
+    """Day P&L with LTPs moved to the live feed (same as the Positions card)."""
+    total, open_count = 0.0, 0
+    for p in positions:
+        try:
+            qty = int(p.get("netqty") or 0)
+            pnl = float(p.get("pnl") or 0)
+            rest = float(p.get("ltp") or 0)
+        except (TypeError, ValueError):
+            continue
+        live = live_engine.live_prices.get(str(p.get("symboltoken")))
+        if live and qty and rest:
+            pnl += qty * (live - rest)
+        total += pnl
+        open_count += 1 if qty else 0
+    return {"pnl": round(total, 2), "open": open_count}
+
+
+async def _auto_exit(reason: str):
+    if not _market_open_for_orders(now_ist()):
+        _notify("pnl", "Auto exit skipped", f"{reason}, but the market is closed. Exit from the app.", "auto-exit", True)
+        return
+    if _trade_lock.locked():
+        _notify("pnl", "Auto exit skipped", f"{reason}, but another order is being placed. Check the app.", "auto-exit", True)
+        return
+    async with _trade_lock:
+        plan = await _exit_plan()
+        if not plan["groups"]:
+            return
+        out = await _execute_exit(plan)
+    logger.info(f"Auto exit ({reason}): {out['message']}")
+    _notify("pnl", "Auto exit done" if out["ok"] else "Auto exit: check positions", out["message"], "auto-exit", True)
+
+
+async def _check_pnl(now: datetime):
+    pos = await get_positions(True)
+    if pos.get("status") != "success":
+        return None
+    state = _live_pnl(pos["data"])
+    if not state["open"]:
+        return state
+    hit = pnl_limits.check(state["pnl"], today_str())
+    if hit:
+        lim = pnl_limits.data[hit]
+        word = "Target" if hit == "target" else "Stop-loss"
+        sign = "+" if state["pnl"] >= 0 else "-"
+        body = f"P&L {sign}₹{abs(state['pnl']):,.0f} reached the {word.lower()} of ₹{lim:,.0f}."
+        auto = pnl_limits.data.get("auto_exit")
+        _notify("pnl", f"{word} hit" + (": exiting all" if auto else ""), body + ("" if auto else " Exit from the app."),
+                f"pnl-{hit}", True)
+        logger.info(f"P&L {hit} hit at {state['pnl']}")
+        if auto:
+            await _auto_exit(f"{word} hit")
+    return state
+
+
+async def _check_doctor():
+    report = await _doctor_report()
+    seen = set()
+    for r in report["sides"]:
+        seen.add(r["id"])
+        prev = _doctor_status.get(r["id"])
+        if r["status"] in ("act", "book") and prev not in (None, r["status"]) and doctor.RANK.get(r["status"], 0) > doctor.RANK.get(prev, 0):
+            first = (r["checks"] or [{}])[0].get("text", "")
+            title = f"{r['index']} {r['type']} {'needs action' if r['status'] == 'act' else 'ready to book'}"
+            _notify("doctor", title, first, f"doctor-{r['id']}", r["status"] == "act")
+        _doctor_status[r["id"]] = r["status"]
+    for k in list(_doctor_status):
+        if k not in seen:
+            del _doctor_status[k]
+
+
+async def guard_loop():
+    """Every 5s in market hours: P&L target / stop-loss; every 30s: doctor status for push."""
+    tick = 0
+    while True:
+        await asyncio.sleep(5)
+        tick += 1
+        try:
+            now = now_ist()
+            if not (smart_client.authenticated and smart_client.smart_api) or not _market_open_for_orders(now):
+                continue
+            limits = pnl_limits.data.get("target") or pnl_limits.data.get("stoploss")
+            state = await _check_pnl(now) if limits or (push_hub.subs and tick % 6 == 0) else None
+            if push_hub.subs and tick % 6 == 0 and (state is None or state["open"]):
+                await _check_doctor()
+        except HTTPException:
+            pass
+        except Exception as e:
+            logger.warning(f"Guard loop: {e}")
+
+
+class PushSubscribeRequest(BaseModel):
+    subscription: Dict[str, Any]
+    prefs: Dict[str, bool] = {}
+
+
+class PushEndpointRequest(BaseModel):
+    endpoint: str
+
+
+class PnlLimitsRequest(BaseModel):
+    target: Optional[float] = None
+    stoploss: Optional[float] = None
+    auto_exit: bool = False
+
+
+@app.get("/api/push/key")
+async def push_key():
+    if not push_hub.available():
+        raise HTTPException(status_code=503, detail="Push is not installed on the server")
+    return {"public_key": push_hub.keys()["public"]}
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(req: PushSubscribeRequest, _: bool = Depends(require_admin)):
+    try:
+        push_hub.subscribe(req.subscription, req.prefs)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "devices": len(push_hub.subs)}
+
+
+@app.post("/api/push/unsubscribe")
+async def push_unsubscribe(req: PushEndpointRequest, _: bool = Depends(require_admin)):
+    push_hub.unsubscribe(req.endpoint)
+    return {"ok": True}
+
+
+@app.post("/api/push/test")
+async def push_test(req: PushEndpointRequest, _: bool = Depends(require_admin)):
+    if not push_hub.find(req.endpoint):
+        raise HTTPException(status_code=404, detail="This device is not subscribed")
+    sent = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: push_hub.send("test", "ThetaGrid alerts are on", "You will get alerts here even with the app closed.",
+                                    "test", False, req.endpoint))
+    if not sent:
+        raise HTTPException(status_code=502, detail="Could not reach this device")
+    return {"ok": True}
+
+
+@app.get("/api/pnl-limits")
+async def get_pnl_limits(_: bool = Depends(require_admin)):
+    return pnl_limits.public()
+
+
+@app.post("/api/pnl-limits")
+async def set_pnl_limits(req: PnlLimitsRequest, _: bool = Depends(require_admin)):
+    for v in (req.target, req.stoploss):
+        if v is not None and (v < 0 or v > 1e8):
+            raise HTTPException(status_code=400, detail="Enter an amount in rupees")
+    pnl_limits.set(req.target, req.stoploss, req.auto_exit)
+    logger.info(f"P&L limits set: target {req.target}, stop-loss {req.stoploss}, auto exit {req.auto_exit}")
+    return pnl_limits.public()
