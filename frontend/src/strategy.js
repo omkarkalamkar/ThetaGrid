@@ -40,8 +40,31 @@ export function probBelow(x, spot, iv, t) {
 }
 
 /**
+ * P(expiry < x) as the market prices it: the chain's per-strike `below` (from each strike's own
+ * IV, skew included), interpolated between strikes. Lognormal on the ATM IV past the chain's
+ * ends, scaled to meet the last strike, and wherever the chain has no `below` yet.
+ */
+export function cdfFor(ctx) {
+  const iv = (ctx.ivPct || 0) / 100
+  const ln = (x) => probBelow(x, ctx.spot, iv, ctx.tYears)
+  const pts = (ctx.chain || []).filter(r => r.below != null).map(r => [r.strike, r.below]).sort((a, b) => a[0] - b[0])
+  if (pts.length < 2) return ln
+  const [k0, p0] = pts[0]
+  const [k1, p1] = pts[pts.length - 1]
+  return (x) => {
+    if (x <= 0) return 0
+    if (x <= k0) { const b = ln(k0); return b > 0 ? Math.min(p0, ln(x) * p0 / b) : 0 }
+    if (x >= k1) { const b = 1 - ln(k1); return b > 0 ? Math.max(p1, 1 - (1 - ln(x)) * (1 - p1) / b) : 1 }
+    let i = 1
+    while (pts[i][0] < x) i++
+    const [ka, pa] = pts[i - 1], [kb, pb] = pts[i]
+    return pa + (pb - pa) * (x - ka) / (kb - ka)
+  }
+}
+
+/**
  * Per-unit metrics at expiry. maxLoss is negative; null max values mean unlimited.
- * ctx: { spot, ivPct, tYears }
+ * ctx: { spot, ivPct, tYears, chain? } (chain rows with `below` make POP skew-aware)
  */
 export function analyse(legs, ctx) {
   if (!legs.length || legs.some(l => !l.ltp)) return null
@@ -73,19 +96,29 @@ export function analyse(legs, ctx) {
   let pop = null
   const iv = (ctx.ivPct || 0) / 100
   if (iv > 0 && ctx.tYears > 0 && ctx.spot > 0) {
+    const cdf = cdfFor(ctx)
     const edges = [0, ...breakevens, Infinity]
     pop = 0
     for (let i = 0; i < edges.length - 1; i++) {
       const a = edges[i], b = edges[i + 1]
       const mid = b === Infinity ? a + span : (a + b) / 2
       if (payoffAt(legs, mid) > 0) {
-        pop += (b === Infinity ? 1 : probBelow(b, ctx.spot, iv, ctx.tYears)) - probBelow(a, ctx.spot, iv, ctx.tYears)
+        pop += (b === Infinity ? 1 : cdf(b)) - cdf(a)
       }
     }
   }
 
+  // Chance of the full max loss: expiry beyond the outermost hedges, where the payoff is flat at its worst
+  let pMaxLoss = null
+  if (pop != null && maxLoss != null && maxLoss < 0) {
+    const cdf = cdfFor(ctx)
+    pMaxLoss = 0
+    if (Math.abs(vals[0] - maxLoss) < 1e-6) pMaxLoss += cdf(strikes[0])
+    if (Math.abs(vals[vals.length - 1] - maxLoss) < 1e-6) pMaxLoss += 1 - cdf(strikes[strikes.length - 1])
+  }
+
   const netDelta = legs.reduce((a, l) => a - sign(l) * (l.delta || 0), 0)
-  return { credit, maxProfit, maxLoss, breakevens, pop, netDelta }
+  return { credit, maxProfit, maxLoss, breakevens, pop, pMaxLoss, netDelta }
 }
 
 export const legsKey = (legs) => legs.map(l => `${l.action}${l.type}${l.strike}`).join('|')
@@ -121,13 +154,14 @@ export function probabilityLadder(chain, ctx, bias, targets = LADDER_TARGETS) {
   const iv = (ctx.ivPct || 0) / 100
   if (!(iv > 0 && ctx.tYears > 0 && ctx.spot > 0) || !chain?.length) return []
   const types = bias === 'bullish' ? ['PE'] : bias === 'bearish' ? ['CE'] : ['PE', 'CE']
+  const cdf = cdfFor({ ...ctx, chain })
   const rows = {}
   for (const t of types) {
     const side = t === 'CE' ? 'call' : 'put'
     rows[t] = chain
       .filter(r => r[`${side}_ltp`] > 0 && r[`${side}_token`])
       .map(r => {
-        const below = probBelow(r.strike, ctx.spot, iv, ctx.tYears)
+        const below = r.below ?? cdf(r.strike)
         return { strike: r.strike, delta: Math.abs(r[`${side}_delta`] || 0), otm: t === 'CE' ? below : 1 - below }
       })
   }

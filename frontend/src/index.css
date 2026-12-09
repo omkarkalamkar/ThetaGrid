@@ -1685,3 +1685,8 @@ body::before {
 @media (max-width: 900px) {
   .alert-toasts { bottom: calc(66px + env(safe-area-inset-bottom)); }
 }
+
+/* Builder: hedge follows toggle, delta under hedge strike */
+.pb-follow { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #475569; margin: 4px 0 2px; cursor: pointer; }
+.pb-follow input { width: 16px; height: 16px; accent-color: #2563eb; }
+.pb-hs-d { font-size: 10px; color: #94a3b8; font-weight: 500; }

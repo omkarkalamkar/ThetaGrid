@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { adminFetch, AuthError, getAdminToken } from '../api'
 import AdminTokenForm from './AdminTokenForm'
-import { resolveLegs, analyse, legsKey, legTags, probabilityLadder } from '../strategy'
+import { resolveLegs, analyse, legsKey, legTags, probabilityLadder, cdfFor } from '../strategy'
 
 const inr = (v) => {
   if (v == null || Number.isNaN(v)) return '—'
@@ -184,7 +184,7 @@ function ProbabilityLadder({ rows, lotSize, margins, onOpen }) {
           })}
         </tbody>
       </table>
-      <div className="pb-ladder-foot">Prob = chance the sold strike expires worthless. Hedge at about 0.4× the sold delta.</div>
+      <div className="pb-ladder-foot">Prob = chance the sold strike expires worthless, from option prices (skew included). Hedge at about 0.4× the sold delta.</div>
     </div>
   )
 }
@@ -200,7 +200,7 @@ function Stepper({ value, onChange, min = 1, max = 50 }) {
 }
 
 // Every hedge for one sold strike, so the trade-off between ROI and protection is visible
-function HedgeScan({ index, type, sellStrike, hedgeStrike, onPick }) {
+function HedgeScan({ index, type, sellStrike, hedgeStrike, onPick, cdf }) {
   const [scan, setScan] = useState(null)
   const [error, setError] = useState(null)
   useEffect(() => {
@@ -224,14 +224,14 @@ function HedgeScan({ index, type, sellStrike, hedgeStrike, onPick }) {
         <span>{scan.basis === 'margin' ? 'ROI on margin, per lot' : 'Margin unavailable: return on risk'}</span>
       </div>
       <table>
-        <thead><tr><th>Hedge</th><th>Δ</th><th>Credit</th><th>Max loss</th><th>ROI</th></tr></thead>
+        <thead><tr><th>Hedge</th><th>Credit</th><th>Max loss</th><th title="Chance expiry is beyond this hedge: the full max loss">Loss %</th><th>ROI</th></tr></thead>
         <tbody>
           {scan.rows.map(r => (
             <tr key={r.strike} className={`${r.strike === hedgeStrike ? 'cur' : ''}`} onClick={() => onPick(r.strike)}>
-              <td>{pts(r.strike)}{r.recommended && <span className="pb-best">BEST</span>}</td>
-              <td>{r.delta.toFixed(3)}</td>
+              <td>{pts(r.strike)}{r.recommended && <span className="pb-best">BEST</span>}<div className="pb-hs-d">Δ {r.delta.toFixed(3)}</div></td>
               <td>{r.credit.toFixed(2)}</td>
               <td>{inr(r.max_loss)}</td>
+              <td>{cdf ? pct((type === 'PE' ? cdf(r.strike) : 1 - cdf(r.strike)) * 100, 1) : '—'}</td>
               <td><b>{r.roi.toFixed(2)}%</b></td>
             </tr>
           ))}
@@ -255,8 +255,9 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
 
   const strikes = useMemo(() => data.chain.map(r => r.strike), [data.chain])
   const live = useMemo(() => resolveLegs(legs, data.chain), [legs, data.chain])
-  const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years }
-  const a = useMemo(() => analyse(live, ctx), [live, ctx.spot, ctx.ivPct, ctx.tYears]) // eslint-disable-line react-hooks/exhaustive-deps
+  const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years, chain: data.chain }
+  const a = useMemo(() => analyse(live, ctx), [live, ctx.spot, ctx.ivPct, ctx.tYears, ctx.chain])
+  const cdf = useMemo(() => cdfFor(ctx), [ctx.spot, ctx.ivPct, ctx.tYears, ctx.chain]) // eslint-disable-line react-hooks/exhaustive-deps // eslint-disable-line react-hooks/exhaustive-deps
   const qty = lots * data.lot_size
 
   // Margin for the actual lots (and for 1 lot, to show how many lots fit)
@@ -271,13 +272,25 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
   const fits = funds?.available != null && m1?.required ? Math.floor(funds.available / m1.required) : null
   const shortfall = funds?.available != null && m?.required ? m.required - funds.available : null
 
+  // Moving a sold strike moves its hedge by the same steps, so the spread keeps its width
+  const [hedgeFollows, setHedgeFollows] = useState(true)
   const shiftStrike = (i, dir) => {
-    setLegs(ls => ls.map((l, j) => {
-      if (j !== i) return l
-      const k = strikes.indexOf(l.strike)
-      const next = strikes[k + dir]
-      return next == null ? l : { ...l, strike: next }
-    }))
+    setLegs(ls => {
+      const moved = ls[i]
+      const step = (l) => {
+        const next = strikes[strikes.indexOf(l.strike) + dir]
+        return next == null ? null : { ...l, strike: next }
+      }
+      const self = step(moved)
+      if (!self) return ls
+      const follow = hedgeFollows && moved.action === 'SELL'
+      const out = ls.map((l, j) => {
+        if (j === i) return self
+        if (follow && l.action === 'BUY' && l.type === moved.type) return step(l) || l
+        return l
+      })
+      return out
+    })
   }
 
   const setLotsSaved = (n) => { setLots(n); saveLots(data.index, n) }
@@ -364,10 +377,16 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
                   type={sl.type}
                   sellStrike={sl.strike}
                   hedgeStrike={hedge.strike}
+                  cdf={cdf}
                   onPick={(k) => setLegs(ls => ls.map(l => (l.action === 'BUY' && l.type === sl.type ? { ...l, strike: k } : l)))}
                 />
               )
             })}
+
+            <label className="pb-follow">
+              <input type="checkbox" checked={hedgeFollows} onChange={e => setHedgeFollows(e.target.checked)} />
+              Hedge moves with the sold strike (keeps the spread width)
+            </label>
 
             <Tags tags={legTags(live, data.insight?.walls, data.spot, data.expected_move)} />
 
@@ -395,7 +414,8 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
                 <Metric label="Margin" value={m?.required ? inr(m.required) : m?.error ? 'n/a' : '…'} sub={m?.benefit ? `hedge saves ${inr(m.benefit)}` : undefined} />
                 <Metric label="ROI on margin" value={m?.required ? pct(a.maxProfit * qty / m.required * 100) : '—'} />
                 <Metric label="Risk : reward" value={a.maxLoss == null || !a.maxProfit ? '—' : `${(Math.abs(a.maxLoss) / a.maxProfit).toFixed(2)} : 1`} />
-                <Metric label="POP (approx)" value={a.pop == null ? '—' : pct(a.pop * 100, 0)} />
+                <Metric label="POP" value={a.pop == null ? '—' : pct(a.pop * 100, 0)} sub="from option prices, skew incl." />
+                <Metric label="Max-loss chance" value={a.pMaxLoss == null ? '—' : pct(a.pMaxLoss * 100, 1)} color="#b91c1c" sub="expiry beyond a hedge" />
                 <Metric label="Net delta" value={(a.netDelta * qty).toFixed(0)} sub={a.netDelta > 0.05 ? 'bullish' : a.netDelta < -0.05 ? 'bearish' : 'flat'} />
                 <Metric label="Loss % of margin" value={m?.required && a.maxLoss != null ? pct(Math.abs(a.maxLoss * qty) / m.required * 100, 0) : '—'} />
               </div>
@@ -512,7 +532,7 @@ export default function PositionBuilder({ adminRequired, isConfigured, onLoginCl
 
   const cards = useMemo(() => {
     if (!data || data.index !== index) return []
-    const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years }
+    const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years, chain: data.chain }
     return data.strategies.map(s => {
       const legs = resolveLegs(s.legs, data.chain)
       return { s, legs, a: analyse(legs, ctx) }
@@ -521,7 +541,7 @@ export default function PositionBuilder({ adminRequired, isConfigured, onLoginCl
 
   const ladder = useMemo(() => {
     if (!data || data.index !== index) return []
-    const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years }
+    const ctx = { spot: data.spot, ivPct: data.atm_iv, tYears: data.t_years, chain: data.chain }
     return probabilityLadder(data.chain, ctx, data.bias).map(r => {
       const live = resolveLegs(r.legs, data.chain)
       return { ...r, live, a: analyse(live, ctx), key: legsKey(r.legs) }

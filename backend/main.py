@@ -1194,7 +1194,8 @@ def _trade_context(index: str):
     options = smart_client.get_nearest_expiry_options(index)
     iv = (snap.get("atm_iv") or 0) / 100.0 or DEFAULT_IV
     chain = trade.expiry_chain(options, live_engine.live_prices, live_engine.live_oi, snap.get("spot"),
-                               iv, smart_client.get_time_to_expiry_years(index))
+                               iv, smart_client.get_time_to_expiry_years(index),
+                               forward=snap.get("synthetic_future"))
     lot = next((int(o.get("lotsize") or 0) for o in options if o.get("lotsize")), 0)
     return snap, options, chain, lot
 

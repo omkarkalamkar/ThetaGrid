@@ -219,11 +219,84 @@ def _ncdf(x: float) -> float:
     return (1.0 + math.erf(x / math.sqrt(2.0))) / 2.0
 
 
+IV_PRICE_FLOOR = 0.5  # below this the 0.05 tick is too coarse to read an IV from
+
+
+def _black(f: float, k: float, v: float, t: float, call: bool) -> float:
+    """Undiscounted Black-76 price on the forward."""
+    sd = v * math.sqrt(t)
+    d1 = (math.log(f / k) + 0.5 * sd * sd) / sd
+    d2 = d1 - sd
+    return f * _ncdf(d1) - k * _ncdf(d2) if call else k * _ncdf(-d2) - f * _ncdf(-d1)
+
+
+def implied_vol(price: float, f: float, k: float, t: float, call: bool) -> Optional[float]:
+    intrinsic = max(0.0, f - k) if call else max(0.0, k - f)
+    if t <= 0 or price <= intrinsic + 1e-9 or _black(f, k, 3.0, t, call) < price:
+        return None
+    lo, hi = 0.01, 3.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if _black(f, k, mid, t, call) > price:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
+
+
+def apply_smile(rows: List[Dict], fwd: float, atm_iv: float, t: float) -> None:
+    """
+    Read each strike's own IV from its out-of-the-money option, smooth it, then set
+    per-strike deltas and `below` = market-implied P(expiry < strike). That includes
+    the skew (OTM puts are dearer), so far strikes are not shown safer than they are.
+    """
+    n = len(rows)
+    raw: List[Optional[float]] = []
+    for r in rows:
+        k = r["strike"]
+        order = ("call", "put") if k >= fwd else ("put", "call")
+        v = None
+        for side in order:
+            px = r.get(f"{side}_ltp") or 0
+            if px >= IV_PRICE_FLOOR:
+                v = implied_vol(px, fwd, k, t, side == "call")
+                if v:
+                    break
+        raw.append(v)
+    # Median of 3 against a stale tick, then fill gaps from the nearest strike with an IV
+    smooth: List[Optional[float]] = []
+    for i in range(n):
+        win = [x for x in raw[max(0, i - 1):i + 2] if x]
+        smooth.append(sorted(win)[len(win) // 2] if win else None)
+    known = [i for i, x in enumerate(smooth) if x]
+    for i in range(n):
+        if smooth[i] is None:
+            smooth[i] = smooth[min(known, key=lambda j: abs(j - i))] if known else atm_iv
+    sqrt_t = math.sqrt(t)
+    below_prev = 0.0
+    for i, r in enumerate(rows):
+        k, v = r["strike"], smooth[i]
+        sd = v * sqrt_t
+        d1 = (math.log(fwd / k) + 0.5 * sd * sd) / sd
+        d2 = d1 - sd
+        r["iv"] = round(v * 100, 2)
+        r["call_delta"] = round(_ncdf(d1), 4)
+        r["put_delta"] = round(_ncdf(d1) - 1.0, 4)
+        # dσ/dK from the neighbours; P(S<K) = N(-d2) + F·φ(d1)·√T·dσ/dK
+        a, b = max(0, i - 1), min(n - 1, i + 1)
+        slope = (smooth[b] - smooth[a]) / (rows[b]["strike"] - rows[a]["strike"]) if b > a else 0.0
+        pdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi)
+        below = _ncdf(-d2) + fwd * pdf * sqrt_t * slope
+        below_prev = min(1.0, max(below_prev, below))  # a CDF never falls
+        r["below"] = round(below_prev, 4)
+
+
 def expiry_chain(options: List[Dict], prices: Dict[str, float], oi: Dict[str, float],
-                 spot: float, iv: float, t_years: float, width: float = 0.08) -> List[Dict]:
+                 spot: float, iv: float, t_years: float, width: float = 0.08,
+                 forward: Optional[float] = None) -> List[Dict]:
     """
     Every strike of the expiry within ±width of spot (the dashboard chain is only ±15 strikes,
-    too narrow for 0.02Δ hedges), with deltas to 4 decimals from the ATM IV.
+    too narrow for 0.02Δ hedges), with per-strike IV, deltas and implied probabilities.
     """
     if not spot:
         return []
@@ -243,18 +316,13 @@ def expiry_chain(options: List[Dict], prices: Dict[str, float], oi: Dict[str, fl
         r[f"{side}_token"] = o["token"]
         r[f"{side}_ltp"] = prices.get(o["token"], 0) or 0
         r[f"{side}_oi"] = oi.get(o["token"], 0) or 0
-    sqrt_t = math.sqrt(t_years) if t_years > 0 else 0.0
-    out = []
-    for strike in sorted(rows):
-        r = rows[strike]
-        if sqrt_t > 0 and iv > 0:
-            d1 = (math.log(spot / strike) + 0.5 * iv * iv * t_years) / (iv * sqrt_t)
-            r["call_delta"] = round(_ncdf(d1), 4)
-            r["put_delta"] = round(_ncdf(d1) - 1.0, 4)
-        else:
-            r["call_delta"] = 1.0 if spot > strike else 0.0
-            r["put_delta"] = 0.0 if spot > strike else -1.0
-        out.append(r)
+    out = [rows[k] for k in sorted(rows)]
+    if t_years > 0 and iv > 0 and out:
+        apply_smile(out, forward or spot, iv, t_years)
+    else:
+        for r in out:
+            r["call_delta"] = 1.0 if spot > r["strike"] else 0.0
+            r["put_delta"] = 0.0 if spot > r["strike"] else -1.0
     return out
 
 
@@ -263,7 +331,8 @@ def instrument_map(options: List[Dict]) -> Dict[str, Dict]:
 
 
 def chain_for_ui(chain: List[Dict], instruments: Dict[str, Dict]) -> List[Dict]:
-    keep = ("strike", "call_token", "put_token", "call_ltp", "put_ltp", "call_delta", "put_delta", "call_oi", "put_oi")
+    keep = ("strike", "call_token", "put_token", "call_ltp", "put_ltp", "call_delta", "put_delta", "call_oi", "put_oi",
+            "iv", "below")
     rows = []
     for r in chain:
         row = {k: r.get(k) for k in keep}
