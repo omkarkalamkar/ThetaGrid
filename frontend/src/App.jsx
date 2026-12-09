@@ -16,7 +16,6 @@ import EventsPanel from './components/EventsPanel'
 import PositionBuilder from './components/PositionBuilder'
 import { expiryIndex } from './expiry'
 import { usePositionsFeed } from './components/Positions'
-import PnlBar from './components/PnlBar'
 import { createAlertState, evaluateAlerts } from './alerts'
 import { AlertToasts, loadPrefs, savePrefs, loadLog, saveLog, playBeep, desktopNotify } from './components/Alerts'
 
@@ -539,7 +538,6 @@ function App() {
         </div>
 
         <nav className="mobile-nav">
-          <PnlBar feed={positionsFeed} onOpen={() => setMobileView('home')} />
           {MOBILE_NAV.map(item => (
             <button
               key={item.id}

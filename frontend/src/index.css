@@ -1682,23 +1682,6 @@ body::before {
 .pos-away.near { color: #b45309; background: #fffbeb; }
 .pos-away.itm { color: #b91c1c; background: #fef2f2; }
 
-/* Pinned day P&L above the mobile tab bar (every screen) */
-.m-pnlbar { display: none; }
-@media (max-width: 900px) {
-  .mobile-nav { flex-wrap: wrap; }
-  .m-pnlbar {
-    display: flex; align-items: center; gap: 8px; flex: 0 0 100%;
-    margin: 0 2px 4px; padding: 6px 12px; border: 1px solid #e5e7eb; border-radius: 10px;
-    background: #f8fafc; font: inherit; cursor: pointer; text-align: left;
-  }
-  .m-pnlbar-label { font-size: 11px; font-weight: 600; color: #64748b; }
-  .m-pnlbar-val { font-family: var(--font-mono); font-size: 16px; font-weight: 800; color: #0f172a; }
-  .m-pnlbar-val.up { color: #059669; }
-  .m-pnlbar-val.down { color: #dc2626; }
-  .m-pnlbar-open { margin-left: auto; font-size: 11px; color: #64748b; }
-  .mobile-view:has(~ .mobile-nav .m-pnlbar) { padding-bottom: calc(102px + env(safe-area-inset-bottom)); }
-}
 @media (max-width: 900px) {
   .alert-toasts { bottom: calc(66px + env(safe-area-inset-bottom)); }
-  .app:has(.m-pnlbar) .alert-toasts, body:has(.m-pnlbar) .alert-toasts { bottom: calc(108px + env(safe-area-inset-bottom)); }
 }
