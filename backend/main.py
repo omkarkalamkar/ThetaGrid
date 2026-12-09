@@ -367,6 +367,8 @@ def build_index_snapshot(index: str) -> Dict[str, Any]:
     spot = live_engine.live_prices.get(cfg["token"])
 
     snap: Dict[str, Any] = {"prev_close": prev_close, "straddle_premium": 0, "_live_spot": bool(spot)}
+    exp = smart_client.get_expiry_date(index)
+    snap["expiry"] = exp.isoformat() if exp else None
     if not spot:
         # No live tick yet: show last close, but nothing derived from it
         snap["spot"] = prev_close
@@ -1609,11 +1611,39 @@ pnl_limits = server_alerts.PnlLimits()
 _doctor_status: Dict[str, str] = {}
 
 
-def _notify(kind: str, title: str, body: str, tag: str, urgent: bool = False):
+def _notify(kind: str, title: str, body: str, tag: str, urgent: bool = False, silent: bool = False):
     """Send to every subscribed phone in the background; never blocks the caller."""
     if not push_hub.subs:
         return
-    asyncio.get_event_loop().run_in_executor(None, push_hub.send, kind, title, body, tag, urgent)
+    asyncio.get_event_loop().run_in_executor(None, push_hub.send, kind, title, body, tag, urgent, None, silent)
+
+
+PNL_LIVE_SECONDS = max(60, int(float(os.getenv("PNL_LIVE_MIN", "5")) * 60))
+_pnl_live = {"at": 0.0, "pnl": None}
+
+
+def _push_live_pnl(state: Optional[Dict[str, Any]], now: datetime):
+    """Lock-screen P&L: one notification (same tag) replaced every few minutes while positions are open."""
+    if not state or not any(s["prefs"].get("pnllive") for s in push_hub.subs):
+        return
+    t = now.timestamp()
+    if not state["open"]:
+        if _pnl_live["pnl"] is not None:  # positions just closed: show the final figure once
+            _pnl_live["pnl"] = None
+            sign = "+" if state["pnl"] >= 0 else "-"
+            _notify("pnllive", f"P&L {sign}₹{abs(state['pnl']):,.0f} · all closed", f"Final for today · {now:%H:%M}", "pnl-live", silent=True)
+        return
+    if t - _pnl_live["at"] < PNL_LIVE_SECONDS:
+        return
+    _pnl_live.update(at=t, pnl=state["pnl"])
+    sign = "+" if state["pnl"] >= 0 else "-"
+    spots = []
+    for idx in ("NIFTY", "SENSEX"):
+        sp = market_state.get(idx.lower(), {}).get("spot")
+        if sp:
+            spots.append(f"{idx} {sp:,.0f}")
+    body = f"{state['open']} open · " + " · ".join(spots + [f"{now:%H:%M}"])
+    _notify("pnllive", f"P&L {sign}₹{abs(state['pnl']):,.0f}", body, "pnl-live", silent=True)
 
 
 def _push_market_alerts(data: Dict[str, Any]):
@@ -1709,6 +1739,8 @@ async def guard_loop():
                 continue
             limits = pnl_limits.data.get("target") or pnl_limits.data.get("stoploss")
             state = await _check_pnl(now) if limits or (push_hub.subs and tick % 6 == 0) else None
+            if tick % 6 == 0:
+                _push_live_pnl(state, now)
             if push_hub.subs and tick % 6 == 0 and (state is None or state["open"]):
                 await _check_doctor()
         except HTTPException:

@@ -460,8 +460,11 @@ function Editor({ data, strategy, funds, margins, onClose, onPlaced }) {
   )
 }
 
-export default function PositionBuilder({ adminRequired, isConfigured, onLoginClick }) {
-  const [index, setIndex] = useState('NIFTY')
+export default function PositionBuilder({ adminRequired, isConfigured, onLoginClick, defaultIndex = 'NIFTY' }) {
+  const [index, setIndexRaw] = useState(defaultIndex)
+  const picked = useRef(false) // follow the expiry index until you pick one yourself
+  const setIndex = (i) => { picked.current = true; setIndexRaw(i) }
+  useEffect(() => { if (!picked.current) setIndexRaw(defaultIndex) }, [defaultIndex])
   const [bias, setBias] = useState('auto')
   const [data, setData] = useState(null)
   const [funds, setFunds] = useState(null)

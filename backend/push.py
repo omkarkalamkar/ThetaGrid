@@ -12,7 +12,8 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("thetagrid.push")
 
-KINDS = ("pcr", "straddle", "level", "closing", "pnl", "doctor")
+KINDS = ("pcr", "straddle", "level", "closing", "pnl", "doctor", "pnllive")
+OFF_BY_DEFAULT = {"pnllive"}  # opt-in: repeats every few minutes
 CONTACT = os.getenv("PUSH_CONTACT", "https://thetagrid.peerpays.in")  # Apple rejects a fake mailto
 
 
@@ -77,7 +78,7 @@ class PushHub:
             raise ValueError("Invalid subscription")
         with self._lock:
             self.subs = [s for s in self.subs if s["sub"]["endpoint"] != endpoint]
-            self.subs.append({"sub": sub, "prefs": {k: bool(prefs.get(k, True)) for k in KINDS}})
+            self.subs.append({"sub": sub, "prefs": {k: bool(prefs.get(k, k not in OFF_BY_DEFAULT)) for k in KINDS}})
             self._save()
 
     def unsubscribe(self, endpoint: str):
@@ -88,7 +89,8 @@ class PushHub:
     def find(self, endpoint: str) -> Optional[Dict[str, Any]]:
         return next((s for s in self.subs if s["sub"]["endpoint"] == endpoint), None)
 
-    def send(self, kind: str, title: str, body: str, tag: str, urgent: bool = False, endpoint: Optional[str] = None) -> int:
+    def send(self, kind: str, title: str, body: str, tag: str, urgent: bool = False, endpoint: Optional[str] = None,
+             silent: bool = False) -> int:
         """Blocking: call from a thread. Returns how many devices it reached."""
         if not self.available():
             return 0
@@ -96,12 +98,12 @@ class PushHub:
         from pywebpush import WebPushException, webpush
         if not getattr(self, "_vapid", None):
             self._vapid = Vapid.from_pem(self.keys()["private"].encode())
-        payload = json.dumps({"title": title, "body": body, "tag": tag, "kind": kind, "urgent": urgent})
+        payload = json.dumps({"title": title, "body": body, "tag": tag, "kind": kind, "urgent": urgent, "silent": silent})
         sent, dead = 0, []
         for s in list(self.subs):
             if endpoint and s["sub"]["endpoint"] != endpoint:
                 continue
-            if not endpoint and not s["prefs"].get(kind, True):
+            if not endpoint and not s["prefs"].get(kind, kind not in OFF_BY_DEFAULT):
                 continue
             try:
                 webpush(s["sub"], payload, vapid_private_key=self._vapid,

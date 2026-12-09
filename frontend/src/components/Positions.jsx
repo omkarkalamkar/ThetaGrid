@@ -34,13 +34,16 @@ function DecayCell({ pos }) {
   )
 }
 
-export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adminRequired, liveLtp, spots }) {
+/**
+ * Positions polled every 3s with P&L moved by the live feed. Lives in App so the
+ * pinned P&L bar and the Positions card share one poll.
+ */
+export function usePositionsFeed({ isConfigured, adminRequired, liveLtp }) {
   const [positions, setPositions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [tokenSaved, setHasToken] = useState(!!getAdminToken())
-  const [showExit, setShowExit] = useState(false)
   // No token needed when the server has ADMIN_TOKEN unset (public mode)
   const hasToken = !adminRequired || tokenSaved
 
@@ -79,6 +82,27 @@ export default function Positions({ isConfigured, onLoginClick, onLoggedOut, adm
     if (!live || qty === 0 || !restLtp) return pos
     return { ...pos, ltp: live, pnl: parseFloat(pos.pnl || 0) + qty * (live - restLtp) }
   }), [positions, liveLtp])
+
+  const totalPnL = livePositions.reduce((acc, pos) => acc + parseFloat(pos.pnl || 0), 0)
+  const openCount = livePositions.filter(p => qtyOf(p) !== 0).length
+  const ready = isConfigured && hasToken && !loading && !error && livePositions.length > 0
+
+  return {
+    livePositions, setPositions, loading, setLoading, error, setError, isRefreshing,
+    hasToken, setHasToken, fetchPositions, totalPnL, openCount, ready,
+  }
+}
+
+export function formatSignedINR(v) {
+  return `${v > 0 ? '+' : v < 0 ? '-' : ''}${formatINR(Math.abs(v))}`
+}
+
+export default function Positions({ feed, isConfigured, onLoginClick, onLoggedOut, adminRequired, spots }) {
+  const {
+    livePositions, setPositions, loading, setLoading, error, setError, isRefreshing,
+    hasToken, setHasToken, fetchPositions,
+  } = feed
+  const [showExit, setShowExit] = useState(false)
 
   // Active (qty != 0) first, closed last
   const sortedPositions = useMemo(() => {

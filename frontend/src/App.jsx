@@ -14,6 +14,9 @@ import SessionTag from './components/SessionTag'
 import MobileDashboard from './components/MobileDashboard'
 import EventsPanel from './components/EventsPanel'
 import PositionBuilder from './components/PositionBuilder'
+import { expiryIndex } from './expiry'
+import { usePositionsFeed } from './components/Positions'
+import PnlBar from './components/PnlBar'
 import { createAlertState, evaluateAlerts } from './alerts'
 import { AlertToasts, loadPrefs, savePrefs, loadLog, saveLog, playBeep, desktopNotify } from './components/Alerts'
 
@@ -36,7 +39,9 @@ function App() {
   const [straddleHistory, setStraddleHistory] = useState({ NIFTY: [], SENSEX: [] })
   const [pcrHistory, setPcrHistory] = useState({ NIFTY: [], SENSEX: [] })
   const [optionChain, setOptionChain] = useState({ NIFTY: [], SENSEX: [] })
-  const [selectedIndex, setSelectedIndex] = useState('NIFTY')
+  const [selectedIndex, setSelectedIndexRaw] = useState(() => expiryIndex(null))
+  const userPickedIndex = useRef(false) // once you tap NIFTY/SENSEX, stop auto-following expiry
+  const setSelectedIndex = useCallback((i) => { userPickedIndex.current = true; setSelectedIndexRaw(i) }, [])
   const [connected, setConnected] = useState(false)
   const [isDemo, setIsDemo] = useState(true)
   const [isConfigured, setIsConfigured] = useState(false)
@@ -58,6 +63,9 @@ function App() {
   const alertPrefsRef = useRef(alertPrefs)
   const [alertLog, setAlertLog] = useState(loadLog)
   const [toasts, setToasts] = useState([])
+  const defaultIndex = expiryIndex(marketData)
+  const positionsFeed = usePositionsFeed({ isConfigured, adminRequired, liveLtp })
+  useEffect(() => { if (!userPickedIndex.current) setSelectedIndexRaw(defaultIndex) }, [defaultIndex])
   const [unreadAlerts, setUnreadAlerts] = useState(0)
   const updateAlertPrefs = useCallback((p) => {
     alertPrefsRef.current = p
@@ -378,7 +386,7 @@ function App() {
               <span>Position Builder</span>
               <button className="pb-x" onClick={() => setShowBuilder(false)} aria-label="Close">×</button>
             </div>
-            <PositionBuilder isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} />
+            <PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} />
           </div>
         </div>
       )}
@@ -498,7 +506,7 @@ function App() {
                 onLoginClick={() => setShowLoginModal(true)} 
                 onLoggedOut={refreshStatus}
                 adminRequired={adminRequired}
-                liveLtp={liveLtp}
+                feed={positionsFeed}
                 spots={{ NIFTY: marketData?.nifty?.spot, SENSEX: marketData?.sensex?.spot }}
               />
             </div>
@@ -511,7 +519,7 @@ function App() {
           <MobileDashboard
             page={mobileView}
             eventsPanel={<EventsPanel />}
-            builder={mobileView === 'build' ? <PositionBuilder isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} /> : null}
+            builder={mobileView === 'build' ? <PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} /> : null}
             marketData={marketData}
             straddleHistory={straddleHistory}
             pcrHistory={pcrHistory}
@@ -524,13 +532,14 @@ function App() {
               onLoginClick: () => setShowLoginModal(true),
               onLoggedOut: refreshStatus,
               adminRequired,
-              liveLtp,
+              feed: positionsFeed,
               spots: { NIFTY: marketData?.nifty?.spot, SENSEX: marketData?.sensex?.spot },
             }}
           />
         </div>
 
         <nav className="mobile-nav">
+          <PnlBar feed={positionsFeed} onOpen={() => setMobileView('home')} />
           {MOBILE_NAV.map(item => (
             <button
               key={item.id}

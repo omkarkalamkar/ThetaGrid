@@ -8,11 +8,12 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(d.title || 'ThetaGrid', {
     body: d.body || '',
     tag: d.tag || undefined,
-    renotify: !!d.tag,
+    renotify: !!d.tag && !d.silent, // live P&L replaces itself quietly
+    silent: !!d.silent,
     requireInteraction: !!d.urgent,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    vibrate: d.urgent ? [200, 100, 200, 100, 200] : [150],
+    vibrate: d.silent ? [] : d.urgent ? [200, 100, 200, 100, 200] : [150],
     data: { url: '/' },
   }))
 })
