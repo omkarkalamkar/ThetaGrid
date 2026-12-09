@@ -1608,6 +1608,7 @@ if __name__ == "__main__":
 # ---------- Phone notifications (web push), P&L limits, background guard ----------
 push_hub = push.PushHub()
 alert_engine = server_alerts.AlertEngine()
+pnl_history = server_alerts.PnlHistory()
 pnl_limits = server_alerts.PnlLimits()
 _doctor_status: Dict[str, str] = {}
 
@@ -1671,7 +1672,7 @@ def _live_pnl(positions: List[Dict]) -> Dict[str, Any]:
             pnl += qty * (live - rest)
         total += pnl
         open_count += 1 if qty else 0
-    return {"pnl": round(total, 2), "open": open_count}
+    return {"pnl": round(total, 2), "open": open_count, "rows": len(positions)}
 
 
 async def _auto_exit(reason: str):
@@ -1742,6 +1743,12 @@ async def guard_loop():
             state = await _check_pnl(now) if limits or (push_hub.subs and tick % 6 == 0) else None
             if tick % 6 == 0:
                 _push_live_pnl(state, now)
+            if tick % 12 == 0 and _hm(now) <= (15, 30):  # MTM curve, one point a minute
+                if state is None:
+                    pos = await get_positions(True)
+                    state = _live_pnl(pos["data"]) if pos.get("status") == "success" and pos.get("data") else None
+                if state and state.get("rows"):
+                    pnl_history.add(today_str(), now.strftime("%H:%M"), state["pnl"])
             if push_hub.subs and tick % 6 == 0 and (state is None or state["open"]):
                 await _check_doctor()
         except HTTPException:
@@ -1797,6 +1804,12 @@ async def push_test(req: PushEndpointRequest, _: bool = Depends(require_admin)):
     if not sent:
         raise HTTPException(status_code=502, detail="Could not reach this device")
     return {"ok": True}
+
+
+@app.get("/api/pnl-history")
+async def get_pnl_history(_: bool = Depends(require_admin)):
+    """Today's day-P&L curve (one point a minute); the last session's when today has none yet."""
+    return pnl_history.data
 
 
 @app.get("/api/pnl-limits")

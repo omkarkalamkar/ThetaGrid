@@ -182,3 +182,29 @@ class PnlLimits:
             self._save()
             return which
         return None
+
+
+class PnlHistory:
+    """Day P&L once a minute in market hours, kept on disk so a restart doesn't lose the curve."""
+
+    def __init__(self, path: str = "pnl_history.json"):
+        self.path = path
+        self.data: Dict[str, Any] = {"day": None, "points": []}
+        try:
+            with open(path) as f:
+                self.data.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+
+    def add(self, day: str, hhmm: str, pnl: float):
+        if self.data.get("day") != day:
+            self.data = {"day": day, "points": []}
+        pts = self.data["points"]
+        if pts and pts[-1][0] == hhmm:
+            pts[-1][1] = round(pnl, 2)
+        else:
+            pts.append([hhmm, round(pnl, 2)])
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.data, f)
+        os.replace(tmp, self.path)

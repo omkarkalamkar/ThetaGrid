@@ -5,6 +5,7 @@ import Flash from './Flash'
 import PositionDoctor from './PositionDoctor'
 import ExitAll from './ExitAll'
 import PnlLimits from './PnlLimits'
+import MtmChart from './MtmChart'
 
 // Angel One returns `netqty` in units (e.g. -75 for one short NIFTY lot),
 // so value = price × |netqty|. Multiplying by lot size again overstates it.
@@ -133,8 +134,12 @@ export default function Positions({ feed, isConfigured, onLoginClick, onLoggedOu
         hedgeValue += ltp * qty
       }
     }
-    const captured = sold > 0 ? ((sold - left) / sold) * 100 : null
-    return { sold, left, captured, hedgeCost, hedgeValue }
+    // Profit captured: open legs' P&L (shorts' decay net of what the hedges lost)
+    // as a share of the most they can make, the net credit (premium sold − hedge cost)
+    const netCredit = sold - hedgeCost
+    const openPnl = (sold - left) + (hedgeValue - hedgeCost)
+    const captured = netCredit > 0 ? (openPnl / netCredit) * 100 : null
+    return { sold, left, captured, hedgeCost, hedgeValue, netCredit, openPnl }
   }, [sortedPositions])
 
   const handleLogout = async () => {
@@ -268,8 +273,8 @@ export default function Positions({ feed, isConfigured, onLoginClick, onLoggedOu
           <div className={`pos-pnl ${pnlClass(totalPnL)}`}>{signed(totalPnL)}</div>
         </div>
         {captured != null && (
-          <div className="pos-capture" title="Share of the premium sold on open short legs that has already decayed">
-            <div className="pos-label">Premium captured</div>
+          <div className="pos-capture" title="Open legs' profit (hedges included) as a share of the max profit: premium sold minus hedge cost">
+            <div className="pos-label">Profit captured</div>
             <div className="pos-capture-row">
               <div className="pos-bar"><div style={{ width: `${Math.max(0, Math.min(100, captured))}%`, background: captured < 0 ? '#dc2626' : captured >= 50 ? '#059669' : '#2563eb' }} /></div>
               <span className={captured < 0 ? 'down' : ''}>{captured.toFixed(0)}%</span>
@@ -277,6 +282,8 @@ export default function Positions({ feed, isConfigured, onLoginClick, onLoggedOu
           </div>
         )}
       </div>
+
+      <MtmChart live={totalPnL} />
 
       <div className="pos-stats">
         <div title="Premium collected on open short legs (avg price × qty)"><span>Sold</span><b>{formatINR(sellerStats.sold)}</b></div>
