@@ -1746,8 +1746,8 @@ async def guard_loop():
             if tick % 12 == 0 and _hm(now) <= (15, 30):  # MTM curve, one point a minute
                 if state is None:
                     pos = await get_positions(True)
-                    state = _live_pnl(pos["data"]) if pos.get("status") == "success" and pos.get("data") else None
-                if state and state.get("rows"):
+                    state = _live_pnl(pos.get("data") or []) if pos.get("status") == "success" else None
+                if state is not None:  # from 09:15 every day, flat at 0 until the first trade
                     pnl_history.add(today_str(), now.strftime("%H:%M"), state["pnl"])
             if push_hub.subs and tick % 6 == 0 and (state is None or state["open"]):
                 await _check_doctor()

@@ -20,10 +20,17 @@ export default function MtmChart({ live }) {
     return () => { alive = false; clearInterval(id) }
   }, [])
 
-  const todayIST = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)
+  const istNow = new Date(Date.now() + 5.5 * 3600e3).toISOString()
+  const todayIST = istNow.slice(0, 10)
   const isToday = hist?.day === todayIST
+  // Resets at 09:15: before that the last session's curve, from then on only today's
+  const opened = istNow.slice(11, 16) >= '09:15'
   const points = useMemo(() => {
+    if (!isToday && opened) {
+      return live != null && Number.isFinite(live) ? [{ t: '09:15', v: 0 }, { t: istNow.slice(11, 16), v: live }] : []
+    }
     const pts = (hist?.points || []).map(([t, v]) => ({ t, v }))
+    if (isToday && pts.length && pts[0].t > '09:15') pts.unshift({ t: '09:15', v: 0 }) // day P&L starts at 0
     if (isToday && live != null && Number.isFinite(live)) {
       const now = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(11, 16)
       if (now >= '09:15' && now <= '15:30') {
@@ -32,7 +39,7 @@ export default function MtmChart({ live }) {
       }
     }
     return pts
-  }, [hist, live, isToday])
+  }, [hist, live, isToday, opened]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (points.length < 2) return null
   const vals = points.map(p => p.v)
@@ -69,7 +76,7 @@ export default function MtmChart({ live }) {
   return (
     <div className="mtm">
       <div className="mtm-head">
-        <span>MTM {isToday ? 'today' : hist?.day ? `· ${new Date(`${hist.day}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''}</span>
+        <span>MTM {isToday || opened ? 'today' : hist?.day ? `· ${new Date(`${hist.day}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''}</span>
         <span className="mtm-hl">
           High <b className={hi >= 0 ? 'up' : 'down'}>{inr(hi)}</b> {hiAt} · Low <b className={lo >= 0 ? 'up' : 'down'}>{inr(lo)}</b> {loAt}
         </span>
