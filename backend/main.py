@@ -1788,7 +1788,9 @@ def _algo_event_today(now: datetime) -> Optional[str]:
         hit = None
         try:
             for e in events.upcoming_events(1)["events"]:
-                if e.get("date") == today and e.get("impact") == "high" and (not e.get("time") or e["time"] <= "15:30"):
+                # Only events still ahead in market hours: one that already came out is priced in
+                if (e.get("date") == today and e.get("impact") == "high"
+                        and (not e.get("time") or now.strftime("%H:%M") <= e["time"] <= "15:30")):
                     hit = f"{e.get('title', 'event')}{' at ' + e['time'] if e.get('time') else ''}"
                     break
         except Exception as ex:
