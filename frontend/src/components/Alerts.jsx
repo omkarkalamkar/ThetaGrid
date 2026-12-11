@@ -12,7 +12,7 @@ export const TONE = {
   info: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe', icon: '●' },
 }
 
-const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true, pnl: true, doctor: true, pnllive: false }
+const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true, pnl: true, doctor: true, pnllive: false, algo: true }
 
 export function loadPrefs() {
   try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') } } catch { return DEFAULT_PREFS }
@@ -190,6 +190,7 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
               <Toggle label="Closing writers tip (15:25)" checked={prefs.closing} onChange={set('closing')} disabled={!prefs.enabled} />
               <Toggle label="P&L target / stop-loss hit (phone)" checked={prefs.pnl} onChange={set('pnl')} disabled={!prefs.enabled} />
               <Toggle label="Position needs action / ready to book (phone)" checked={prefs.doctor} onChange={set('doctor')} disabled={!prefs.enabled} />
+              <Toggle label="Algo entries, adjustments and exits (phone)" checked={prefs.algo} onChange={set('algo')} disabled={!prefs.enabled} />
               <Toggle label="Live P&L on lock screen · every 5 min (phone)" checked={prefs.pnllive} onChange={set('pnllive')} disabled={!prefs.enabled} />
             </div>
             <div className="push-box">

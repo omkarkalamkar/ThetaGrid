@@ -14,6 +14,7 @@ import SessionTag from './components/SessionTag'
 import MobileDashboard from './components/MobileDashboard'
 import EventsPanel from './components/EventsPanel'
 import PositionBuilder from './components/PositionBuilder'
+import AlgoPanel from './components/AlgoPanel'
 import { expiryIndex } from './expiry'
 import { usePositionsFeed } from './components/Positions'
 import { createAlertState, evaluateAlerts } from './alerts'
@@ -28,6 +29,7 @@ const MOBILE_NAV = [
   { id: 'levels', label: 'Levels', icon: <><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></> },
   { id: 'charts', label: 'Straddle', icon: <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /> },
   { id: 'build', label: 'Build', icon: <><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="8" y1="12" x2="16" y2="12" /></> },
+  { id: 'algo', label: 'Algo', icon: <><rect x="5" y="7" width="14" height="12" rx="2" /><line x1="12" y1="3" x2="12" y2="7" /><circle cx="9.5" cy="12.5" r="1" /><circle cx="14.5" cy="12.5" r="1" /><line x1="9" y1="16" x2="15" y2="16" /></> },
   { id: 'oi', label: 'OI', icon: <><line x1="12" y1="20" x2="12" y2="10" /><line x1="18" y1="20" x2="18" y2="4" /><line x1="6" y1="20" x2="6" y2="16" /></> },
   { id: 'events', label: 'Events', icon: <><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></> },
 ]
@@ -48,6 +50,7 @@ function App() {
   const [showLoginModal, setShowLoginModal] = useState(false)
   const [mobileView, setMobileView] = useState('home') // mobile tab: home, levels, charts, build, oi, events
   const [showBuilder, setShowBuilder] = useState(false) // desktop: position builder overlay
+  const [showAlgo, setShowAlgo] = useState(false) // desktop: algo overlay
   const wsRef = useRef(null)
   const lastMessageAt = useRef(0)
   const reconnectTimer = useRef(null)
@@ -368,6 +371,7 @@ function App() {
         connected={connected}
         isDemo={isDemo}
         onBuild={() => setShowBuilder(true)}
+        onAlgo={() => setShowAlgo(true)}
         alertProps={{
           alerts: alertLog,
           unread: unreadAlerts,
@@ -378,6 +382,17 @@ function App() {
         }}
       />
       <AlertToasts toasts={toasts} onDismiss={dismissToast} />
+      {showAlgo && (
+        <div className="pb-modal-backdrop" onClick={() => setShowAlgo(false)}>
+          <div className="pb-modal" onClick={e => e.stopPropagation()}>
+            <div className="pb-modal-head">
+              <span>Algo</span>
+              <button className="pb-x" onClick={() => setShowAlgo(false)} aria-label="Close">×</button>
+            </div>
+            <div className="al-modal-body"><AlgoPanel /></div>
+          </div>
+        </div>
+      )}
       {showBuilder && (
         <div className="pb-modal-backdrop" onClick={() => setShowBuilder(false)}>
           <div className="pb-modal" onClick={e => e.stopPropagation()}>
@@ -518,6 +533,7 @@ function App() {
           <MobileDashboard
             page={mobileView}
             eventsPanel={<EventsPanel />}
+            algo={mobileView === 'algo' ? <AlgoPanel /> : null}
             builder={mobileView === 'build' ? <PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} /> : null}
             marketData={marketData}
             straddleHistory={straddleHistory}

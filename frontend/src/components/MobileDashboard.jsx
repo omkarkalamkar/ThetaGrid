@@ -129,7 +129,7 @@ function Page({ children }) {
  */
 export default function MobileDashboard({
   page, marketData, straddleHistory, pcrHistory, optionChain, selectedIndex, onSelectIndex,
-  sessionInfo, positionsProps, eventsPanel, builder,
+  sessionInfo, positionsProps, eventsPanel, builder, algo,
 }) {
   const n = marketData?.nifty
   const s = marketData?.sensex
@@ -201,6 +201,12 @@ export default function MobileDashboard({
   if (page === 'build') return (
     <Page>
       <section className="m-section m-fill pb-page">{builder}</section>
+    </Page>
+  )
+
+  if (page === 'algo') return (
+    <Page>
+      <section className="m-section m-fill m-scroll">{algo}</section>
     </Page>
   )
 

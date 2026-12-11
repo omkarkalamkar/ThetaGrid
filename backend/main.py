@@ -28,6 +28,7 @@ from config import (
 from calculations import classify_oi_buildup
 import events
 import ai_review
+import algo
 import doctor
 import insights
 import push
@@ -783,7 +784,8 @@ async def lifespan(app: FastAPI):
         logger.info("No broker credentials configured. Log in from the dashboard to get live data.")
 
     tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty()),
-             asyncio.create_task(events.refresh_loop()), asyncio.create_task(guard_loop())]
+             asyncio.create_task(events.refresh_loop()), asyncio.create_task(guard_loop()),
+             asyncio.create_task(algo_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -1755,6 +1757,102 @@ async def guard_loop():
             pass
         except Exception as e:
             logger.warning(f"Guard loop: {e}")
+
+
+# ---------- Paper algo (ATM iron fly; never places orders) ----------
+algo_engine = algo.PaperAlgo()
+_algo_events = {"at": 0.0, "text": None}
+
+
+def _algo_market(index: str) -> Optional[Dict[str, Any]]:
+    snap = market_state.get(index.lower(), {})
+    if not snap.get("spot") or not snap.get("atm_strike"):
+        return None
+    _, _, chain, lot = _trade_context(index)
+    if not chain or not lot:
+        return None
+    return {"index": index, "spot": snap["spot"], "atm": snap["atm_strike"], "gap": INDEX_CONFIG[index]["gap"],
+            "straddle": snap.get("straddle_premium"), "vwap": snap.get("vwap"), "lot": lot,
+            "chain": {r["strike"]: r for r in chain}}
+
+
+def _algo_expiry_index() -> str:
+    n, s = smart_client.get_expiry_date("NIFTY"), smart_client.get_expiry_date("SENSEX")
+    return "SENSEX" if n and s and s < n else "NIFTY"
+
+
+def _algo_event_today(now: datetime) -> Optional[str]:
+    """A high-impact event today inside market hours (or untimed), cached for a minute."""
+    if time.time() - _algo_events["at"] > 60:
+        today = now.date().isoformat()
+        hit = None
+        try:
+            for e in events.upcoming_events(1)["events"]:
+                if e.get("date") == today and e.get("impact") == "high" and (not e.get("time") or e["time"] <= "15:30"):
+                    hit = f"{e.get('title', 'event')}{' at ' + e['time'] if e.get('time') else ''}"
+                    break
+        except Exception as ex:
+            logger.warning(f"Algo events: {ex}")
+        _algo_events.update(at=time.time(), text=hit)
+    return _algo_events["text"]
+
+
+def _algo_send(notes: List[Dict]):
+    for n in notes:
+        _notify("algo", n["title"], n["body"], "algo", n.get("urgent", False))
+
+
+async def algo_loop():
+    """Every 5s in market hours: advance the paper algo."""
+    while True:
+        await asyncio.sleep(5)
+        try:
+            now = now_ist()
+            t = algo_engine.today
+            active = algo_engine.data["enabled"] or (t and t.get("status") == "open")
+            if (not active or market_state.get("demo_mode") or not is_trading_day(now)
+                    or _india_holiday_today(now) or not (MARKET_OPEN <= _hm(now) < (15, 30))):
+                continue
+            notes = algo_engine.step(now, _algo_market, _algo_expiry_index(),
+                                     market_state.get("vix", {}).get("value"), _algo_event_today(now))
+            algo_engine.save()
+            _algo_send(notes)
+        except Exception as e:
+            logger.warning(f"Algo loop: {e}")
+
+
+class AlgoEnableRequest(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/algo")
+async def algo_state(_: bool = Depends(require_admin)):
+    return algo_engine.public()
+
+
+@app.post("/api/algo/config")
+async def algo_config(cfg: Dict[str, Any], _: bool = Depends(require_admin)):
+    try:
+        algo_engine.data["config"] = algo.validate_config(cfg, algo_engine.cfg)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    algo_engine.save()
+    return algo_engine.public()
+
+
+@app.post("/api/algo/enable")
+async def algo_enable(req: AlgoEnableRequest, _: bool = Depends(require_admin)):
+    algo_engine.data["enabled"] = req.enabled
+    algo_engine.save()
+    return algo_engine.public()
+
+
+@app.post("/api/algo/exit")
+async def algo_exit(_: bool = Depends(require_admin)):
+    notes = algo_engine.exit_now(now_ist(), _algo_market)
+    algo_engine.save()
+    _algo_send(notes)
+    return algo_engine.public()
 
 
 class PushSubscribeRequest(BaseModel):

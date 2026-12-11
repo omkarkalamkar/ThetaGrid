@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("thetagrid.push")
 
-KINDS = ("pcr", "straddle", "level", "closing", "pnl", "doctor", "pnllive")
+KINDS = ("pcr", "straddle", "level", "closing", "pnl", "doctor", "pnllive", "algo")
 OFF_BY_DEFAULT = {"pnllive"}  # opt-in: repeats every few minutes
 CONTACT = os.getenv("PUSH_CONTACT", "https://thetagrid.peerpays.in")  # Apple rejects a fake mailto
 
