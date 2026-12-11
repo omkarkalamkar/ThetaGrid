@@ -1836,6 +1836,9 @@ async def algo_config(cfg: Dict[str, Any], _: bool = Depends(require_admin)):
         algo_engine.data["config"] = algo.validate_config(cfg, algo_engine.cfg)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    t = algo_engine.today
+    if t and t["status"] in ("done", "skipped") and not t["trades"] and now_ist().strftime("%H:%M") < algo_engine.cfg["entry_end"]:
+        t.update(status="waiting", reason="", wait="")  # new rules reopen today's entry window
     algo_engine.save()
     return algo_engine.public()
 
