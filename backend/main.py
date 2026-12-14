@@ -1799,6 +1799,14 @@ def _algo_event_today(now: datetime) -> Optional[str]:
     return _algo_events["text"]
 
 
+def _algo_margin(index: str, legs: List[Dict], qty: int) -> Optional[float]:
+    """Broker margin for the paper legs (read-only margin API); None without a broker session."""
+    if not (smart_client.authenticated and smart_client.smart_api):
+        return None
+    payload = trade.margin_request([{**l, "qty": qty} for l in legs], trade.EXCHANGE[index], trade.PRODUCTS["NRML"])
+    return angel_margin_sync(payload).get("required")
+
+
 def _algo_send(notes: List[Dict]):
     for n in notes:
         _notify("algo", n["title"], n["body"], "algo", n.get("urgent", False))
@@ -1815,8 +1823,9 @@ async def algo_loop():
             if (not active or market_state.get("demo_mode") or not is_trading_day(now)
                     or _india_holiday_today(now) or not (MARKET_OPEN <= _hm(now) < (15, 30))):
                 continue
-            notes = algo_engine.step(now, _algo_market, _algo_expiry_index(),
-                                     market_state.get("vix", {}).get("value"), _algo_event_today(now))
+            notes = await asyncio.get_event_loop().run_in_executor(
+                None, algo_engine.step, now, _algo_market, _algo_expiry_index(),
+                market_state.get("vix", {}).get("value"), _algo_event_today(now), _algo_margin)
             algo_engine.save()
             _algo_send(notes)
         except Exception as e:
@@ -1839,7 +1848,7 @@ async def algo_config(cfg: Dict[str, Any], _: bool = Depends(require_admin)):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     t = algo_engine.today
-    if t and t["status"] in ("done", "skipped") and not t["trades"] and now_ist().strftime("%H:%M") < algo_engine.cfg["entry_end"]:
+    if t and t["status"] in ("done", "skipped") and not t.get("sells") and now_ist().strftime("%H:%M") < algo_engine.cfg["entry_end"]:
         t.update(status="waiting", reason="", wait="")  # new rules reopen today's entry window
     algo_engine.save()
     return algo_engine.public()

@@ -18,11 +18,43 @@ const STATUS = {
 
 // Rules shown in groups; keys come from the server's spec
 const GROUPS = [
-  { title: 'Risk (must)', keys: ['max_loss_day', 'sl_pct', 'target_pct', 'max_profit_day', 'trail_start_pct', 'trail_gap_pct'] },
-  { title: 'Trade', keys: ['index', 'lots', 'wing_mult', 'adjust_trigger', 'max_adjustments', 'slippage_pct'] },
-  { title: 'Timing', keys: ['entry_start', 'entry_end', 'exit_time'] },
-  { title: 'Filters', keys: ['need_below_vwap', 'vwap_exit_pct', 'vwap_exit_min', 'max_vix', 'skip_events'] },
+  { title: 'Capital & risk (must)', keys: ['capital', 'margin_use_pct', 'max_loss_day', 'gap_safe', 'max_profit_day', 'lots'] },
+  { title: 'Each side (CE / PE)', keys: ['leg_target_pct', 'leg_sl_pct', 'max_rolls', 'wing_mult'] },
+  { title: 'Timing', keys: ['entry_start', 'entry_end', 'roll_until', 'exit_time'] },
+  { title: 'Filters', keys: ['index', 'need_below_vwap', 'max_vix', 'skip_events', 'slippage_pct'] },
 ]
+
+const SIDE_STATUS = { open: 'OPEN', booked: 'BOOKED', stopped: 'SL HIT · OUT', closed: 'CLOSED' }
+
+function SideCard({ s, qty, maxRolls }) {
+  const sh = s.short
+  const live = s.status === 'open'
+  const pnl = s.realized + (live ? ((sh.entry - sh.ltp) + (s.hedge.ltp - s.hedge.entry)) * qty : 0)
+  // Where the sold leg sits between its stop-loss (left) and target (right)
+  const span = s.sl_px - s.target_px
+  const at = span > 0 ? Math.max(0, Math.min(100, ((s.sl_px - sh.ltp) / span) * 100)) : 50
+  return (
+    <div className={`al-side ${s.status}`}>
+      <div className="al-side-head">
+        <b>{s.type} side</b>
+        <span className={`al-side-st ${s.status}`}>{SIDE_STATUS[s.status] || s.status}</span>
+        <span className="al-side-roll">roll {Math.max(0, s.rolls)}/{maxRolls}</span>
+        <b className={`al-side-pnl ${cls(pnl)}`}>{inr(pnl)}</b>
+      </div>
+      {live ? (
+        <>
+          <div className="al-side-line">Sold <b>{pts(sh.strike)} {s.type}</b> @ {sh.entry.toFixed(2)} → <b>{sh.ltp.toFixed(2)}</b> · hedge {pts(s.hedge.strike)} @ {s.hedge.ltp.toFixed(2)}</div>
+          <div className="al-bar">
+            <div className="al-bar-track"><div className={`al-bar-dot ${sh.ltp <= sh.entry ? 'up' : 'down'}`} style={{ left: `${at}%` }} /></div>
+            <div className="al-bar-ends"><span className="down">SL ≥ {s.sl_px.toFixed(2)}</span><span className="up">Target ≤ {s.target_px.toFixed(2)}</span></div>
+          </div>
+        </>
+      ) : (
+        <div className="al-side-line">{s.status === 'stopped' ? 'Stop-loss hit: staying out of this side today.' : s.status === 'booked' ? 'Booked.' : 'Closed.'} Booked {s.booked || 0}× today.</div>
+      )}
+    </div>
+  )
+}
 
 function Rules({ algo, onSaved }) {
   const [form, setForm] = useState(algo.config)
@@ -93,6 +125,7 @@ function Rules({ algo, onSaved }) {
 }
 
 function RiskBar({ pnl, sl, target }) {
+  if (!(target > 0)) return null
   // From −stop-loss (left) through 0 to +target (right)
   const span = sl + target
   if (!(span > 0)) return null
@@ -139,14 +172,13 @@ export default function AlgoPanel() {
 
   const t = algo.today
   const cfg = algo.config
-  const status = !algo.enabled && t?.status !== 'open' ? (t?.trades ? t.status : 'off') : (t?.status || 'waiting')
+  const status = !algo.enabled && t?.status !== 'open' ? (t?.sells ? t.status : 'off') : (t?.status || 'waiting')
   const st = STATUS[status] || STATUS.waiting
-  const c0 = t?.credit0 || 0
-  const traded = t && (t.status === 'open' || t.trades > 0)
+  const traded = t && (t.status === 'open' || t.sells > 0)
   const statusText = {
     off: `Off. Turn on to paper trade from ${cfg.entry_start} today.`,
     waiting: t?.wait || `Waiting for the entry window (${cfg.entry_start}–${cfg.entry_end})`,
-    open: `${t?.index} iron fly at ${t?.center ? pts(t.center) : '—'} · ${t?.qty} qty · adjustments ${t?.adjustments}/${cfg.max_adjustments}`,
+    open: `${t?.index} rolling straddle · ${t?.lots} lots · each side: target ${cfg.leg_target_pct}% decay, SL ${cfg.leg_sl_pct}% rise`,
   }[status] || t?.reason
   const stats = algo.stats
 
@@ -154,8 +186,8 @@ export default function AlgoPanel() {
     <div className="al">
       <div className="al-head">
         <div>
-          <div className="al-title">Algo · ATM Iron Fly <span className="al-paper">PAPER</span></div>
-          <div className="al-sub">Sells ATM CE + PE, buys wings; no real orders</div>
+          <div className="al-title">Algo · Rolling Straddle <span className="al-paper">PAPER</span></div>
+          <div className="al-sub">ATM CE + PE, each side hedged and managed on its own; no real orders</div>
         </div>
         <button
           className={`al-switch ${algo.enabled ? 'on' : ''}`}
@@ -170,46 +202,37 @@ export default function AlgoPanel() {
       </div>
 
       <div className="al-limits">
+        <div><span>Capital</span><b>{rs(cfg.capital)}</b></div>
         <div><span>Max loss / day</span><b className="down">{rs(cfg.max_loss_day)}</b></div>
-        <div><span>Stop-loss</span><b>{cfg.sl_pct}% of credit</b></div>
-        <div><span>Target</span><b>{cfg.target_pct}% of credit</b></div>
+        <div><span>Side target / SL</span><b>{cfg.leg_target_pct}% / {cfg.leg_sl_pct}%</b></div>
       </div>
 
       {traded && (
         <div className="al-live">
           <div className="al-pnl-row">
             <div>
-              <div className="pos-label">Algo P&amp;L today</div>
-              <div className={`al-pnl ${cls(t.pnl)}`}>{inr(t.pnl)}</div>
+              <div className="pos-label">Algo P&amp;L today · {t.index} · {t.lots} lots ({t.qty} qty)</div>
+              <div className={`al-pnl ${cls(t.pnl)}`}>{inr(t.pnl)} <small>{cfg.capital ? `${(t.pnl / cfg.capital * 100).toFixed(2)}% of capital` : ''}</small></div>
             </div>
             {t.status === 'open' && (
               <button className="al-exit" disabled={busy} onClick={() => { if (window.confirm('Exit the paper position now?')) post('/algo/exit') }}>Exit now</button>
             )}
           </div>
-          {c0 > 0 && <RiskBar pnl={t.pnl} sl={Math.min(cfg.sl_pct / 100 * c0, cfg.max_loss_day)} target={cfg.target_pct / 100 * c0} />}
-          <div className="pos-stats al-stats">
-            <div><span>Credit</span><b>{rs(c0)}</b></div>
-            <div><span>Fly max loss</span><b className="down">{rs(t.max_loss)}</b></div>
-            <div><span>Peak</span><b className={cls(t.peak)}>{inr(t.peak)}</b></div>
-          </div>
-          {t.legs?.length > 0 && (
-            <table className="al-legs">
-              <thead><tr><th>Leg</th><th>Entry</th><th>LTP</th><th>P&amp;L</th></tr></thead>
-              <tbody>
-                {t.legs.map((l, i) => {
-                  const p = (l.action === 'SELL' ? l.entry - l.ltp : l.ltp - l.entry) * t.qty
-                  return (
-                    <tr key={i}>
-                      <td><span className={`pb-act ${l.action === 'SELL' ? 'sell' : 'buy'}`}>{l.action[0]}</span> {pts(l.strike)} {l.type}</td>
-                      <td>{l.entry.toFixed(2)}</td>
-                      <td>{l.ltp.toFixed(2)}</td>
-                      <td className={cls(p)}>{inr(p)}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+          <RiskBar pnl={t.pnl} sl={cfg.max_loss_day} target={cfg.max_profit_day || Math.max(cfg.max_loss_day, t.peak || 0)} />
+          {t.sizing && (
+            <div className="pos-stats al-stats">
+              <div><span>Margin used</span><b>{rs(t.sizing.margin_used)}</b></div>
+              <div><span>Of capital</span><b>{(t.sizing.margin_used / cfg.capital * 100).toFixed(0)}%</b></div>
+              <div><span>Day low / high</span><b><span className="down">{inr(t.low)}</span> / <span className="up">{inr(t.peak)}</span></b></div>
+            </div>
           )}
+          {t.sizing && (
+            <div className="al-size-note">
+              {t.lots} lots set by <b>{t.sizing.limit}</b>: margin allows {t.sizing.by_margin} (₹{Math.round(t.sizing.margin_lot).toLocaleString('en-IN')}/lot{t.sizing.margin_src === 'estimate' ? ', estimated' : ''}),
+              max loss allows {t.sizing.by_loss} (worst ₹{Math.round(t.sizing.loss_lot).toLocaleString('en-IN')}/lot{cfg.gap_safe ? ' incl. a gap' : ''})
+            </div>
+          )}
+          {['CE', 'PE'].map(k => t.sides?.[k] && <SideCard key={k} s={t.sides[k]} qty={t.qty} maxRolls={cfg.max_rolls} />)}
           {t.mtm?.length > 1 && <PnlCurve points={t.mtm.map(([tt, v]) => ({ t: tt, v }))} height={100} />}
         </div>
       )}
@@ -221,7 +244,7 @@ export default function AlgoPanel() {
         </div>
       )}
 
-      <button className="al-rules-toggle" onClick={() => setShowRules(s => !s)}>{showRules ? '▴ Hide rules' : '▾ Rules: entry, risk, adjustments'}</button>
+      <button className="al-rules-toggle" onClick={() => setShowRules(s => !s)}>{showRules ? '▴ Hide rules' : '▾ Rules: capital, risk, each side'}</button>
       {showRules && <Rules algo={algo} onSaved={setAlgo} />}
 
       <div className="al-hist">
@@ -236,7 +259,7 @@ export default function AlgoPanel() {
             <div className="al-hist-sub">Best {inr(stats.best)} · Worst {inr(stats.worst)}</div>
             {algo.history.map(h => (
               <div key={h.date} className="al-hist-row">
-                <span>{new Date(`${h.date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · {h.index}</span>
+                <span>{new Date(`${h.date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · {h.index}{h.lots ? ` · ${h.lots}L` : ''}</span>
                 <span className="al-hist-why">{h.result}</span>
                 <b className={cls(h.pnl)}>{inr(h.pnl)}</b>
               </div>

@@ -1756,3 +1756,15 @@ body::before {
 .al-empty { font-size: 12.5px; color: #94a3b8; padding: 6px 0; }
 .al-exit { border: none; background: #dc2626; color: #fff; font-weight: 700; font-size: 13px; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
 .al-exit:disabled { opacity: .6; }
+.al-pnl small { font-size: 12px; font-weight: 600; color: #64748b; }
+.al-size-note { font-size: 11.5px; color: #64748b; line-height: 1.4; }
+.al-side { border: 1px solid #eef2f7; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.al-side.stopped { background: #fef2f2; border-color: #fecaca; }
+.al-side-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.al-side-st { font-size: 10px; font-weight: 800; letter-spacing: .4px; border-radius: 5px; padding: 2px 6px; background: #e2e8f0; color: #334155; }
+.al-side-st.open { background: #dcfce7; color: #166534; }
+.al-side-st.stopped { background: #fee2e2; color: #991b1b; }
+.al-side-roll { font-size: 11px; color: #94a3b8; }
+.al-side-pnl { margin-left: auto; font-feature-settings: 'tnum' 1; }
+.al-side-pnl.up { color: #059669; } .al-side-pnl.down { color: #dc2626; }
+.al-side-line { font-size: 12px; color: #334155; font-feature-settings: 'tnum' 1; }

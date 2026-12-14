@@ -1,12 +1,16 @@
 """
-Paper algo: intraday ATM iron butterfly.
+Paper algo: intraday rolling ATM straddle, each side hedged.
 
-Sells the ATM call and put, buys wings on both sides so the loss is capped, re-centres
-when the market runs away, and books profit / cuts loss by rules. PAPER ONLY: it never
-sends an order; fills are the live LTP with a slippage allowance.
+Sells the ATM call and the ATM put, each with a wing bought further out (so every side
+has a capped loss). The two sides are managed on their own:
+  * target hit on a side (its short leg decayed X%) -> book it and sell that side again
+    at the new ATM ("roll"), up to a limit and only until the roll cut-off time;
+  * stop-loss hit on a side (its short leg up Y%) -> cut that side and leave it alone
+    for the rest of the day.
+Day guards: max loss (hard stop), optional day profit, time exit.
 
-The caller (main.py) runs `step()` every few seconds with a market snapshot and sends
-the returned notifications.
+PAPER ONLY: it never sends an order. Fills are the live LTP with a slippage allowance.
+Lots are sized from the paper capital: limited by margin use and by the day's max loss.
 """
 import json
 import logging
@@ -19,29 +23,29 @@ logger = logging.getLogger(__name__)
 
 # key: (type, min, max, default, label)
 CONFIG_SPEC: Dict[str, tuple] = {
+    "capital":          (float, 50000, 1e9, 1000000, "Paper capital (₹)"),
+    "margin_use_pct":   (float, 10, 100, 50, "Use up to this % of capital as margin"),
+    "lots":             (int,   0, 200, 0, "Lots (0 = size from capital)"),
+    "max_loss_day":     (float, 500, 1e8, 20000, "Max loss per day (₹)"),
+    "max_profit_day":   (float, 0, 1e8, 0, "Book the day at this profit (₹, 0 = off)"),
+    "leg_target_pct":   (float, 5, 95, 50, "Side target: sold leg decays by %"),
+    "leg_sl_pct":       (float, 5, 200, 30, "Side stop-loss: sold leg rises by %"),
+    "max_rolls":        (int,   0, 10, 3, "Max re-sells per side after a target"),
     "index":            (str,   None, None, "auto", "Index (auto = the one expiring first)"),
-    "lots":             (int,   1, 50, 1, "Lots"),
+    "wing_mult":        (float, 0.3, 3.0, 1.0, "Hedge at × straddle premium from ATM"),
+    "gap_safe":         (bool,  None, None, True, "Size so even a gap up to a hedge stays within max loss"),
     "entry_start":      (str,   None, None, "09:30", "Entry from"),
     "entry_end":        (str,   None, None, "10:30", "Entry until"),
+    "roll_until":       (str,   None, None, "14:30", "No new sells after"),
     "exit_time":        (str,   None, None, "15:15", "Exit everything at"),
-    "wing_mult":        (float, 0.3, 3.0, 1.0, "Wings at × straddle premium from ATM"),
-    "max_loss_day":     (float, 500, 1e7, 5000, "Max loss per day (₹)"),
-    "max_profit_day":   (float, 0, 1e7, 0, "Book the day at this profit (₹, 0 = off)"),
-    "sl_pct":           (float, 5, 100, 30, "Stop-loss (% of credit)"),
-    "target_pct":       (float, 5, 100, 25, "Target (% of credit)"),
-    "trail_start_pct":  (float, 0, 100, 15, "Trail from (% of credit, 0 = off)"),
-    "trail_gap_pct":    (float, 1, 50, 5, "Trail gap (% of credit)"),
-    "adjust_trigger":   (float, 0.2, 2.0, 0.5, "Re-centre when spot moves × straddle"),
-    "max_adjustments":  (int,   0, 5, 2, "Max adjustments"),
     "need_below_vwap":  (bool,  None, None, True, "Enter only when straddle is below VWAP"),
-    "vwap_exit_pct":    (float, 0, 50, 5, "Exit when straddle is this % above VWAP (0 = off)"),
-    "vwap_exit_min":    (int,   1, 30, 5, "…for this many minutes"),
     "max_vix":          (float, 0, 100, 22, "Skip the day above this VIX (0 = off)"),
-    "skip_events":      (bool,  None, None, True, "Skip days with a big event in market hours"),
+    "skip_events":      (bool,  None, None, True, "Skip days with a big event still ahead in market hours"),
     "slippage_pct":     (float, 0, 5, 0.5, "Slippage per fill (%)"),
 }
-TIME_KEYS = ("entry_start", "entry_end", "exit_time")
-HISTORY_DAYS = 90
+TIME_KEYS = ("entry_start", "entry_end", "roll_until", "exit_time")
+HISTORY_DAYS = 120
+SIDES = ("CE", "PE")
 
 
 def _defaults() -> Dict[str, Any]:
@@ -49,7 +53,7 @@ def _defaults() -> Dict[str, Any]:
 
 
 def validate_config(raw: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
-    out = dict(current)
+    out = {**_defaults(), **{k: v for k, v in current.items() if k in CONFIG_SPEC}}
     for k, v in raw.items():
         if k not in CONFIG_SPEC:
             continue
@@ -58,17 +62,19 @@ def validate_config(raw: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, A
             out[k] = bool(v)
             continue
         if typ is str:
-            v = str(v).strip().upper() if k == "index" else str(v).strip()
-            if k == "index" and v not in ("AUTO", "NIFTY", "SENSEX"):
-                raise ValueError("Index must be auto, NIFTY or SENSEX")
-            if k in TIME_KEYS:
-                try:
-                    h, m = (int(x) for x in v.split(":"))
-                    assert 0 <= h < 24 and 0 <= m < 60
-                except Exception:
-                    raise ValueError(f"{label}: use HH:MM")
-                v = f"{h:02d}:{m:02d}"
-            out[k] = v.lower() if k == "index" and v == "AUTO" else v
+            v = str(v).strip()
+            if k == "index":
+                v = v.upper()
+                if v not in ("AUTO", "NIFTY", "SENSEX"):
+                    raise ValueError("Index must be auto, NIFTY or SENSEX")
+                out[k] = "auto" if v == "AUTO" else v
+                continue
+            try:
+                h, m = (int(x) for x in v.split(":"))
+                assert 0 <= h < 24 and 0 <= m < 60
+            except Exception:
+                raise ValueError(f"{label}: use HH:MM")
+            out[k] = f"{h:02d}:{m:02d}"
             continue
         try:
             v = typ(float(v))
@@ -77,10 +83,10 @@ def validate_config(raw: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, A
         if not (lo <= v <= hi):
             raise ValueError(f"{label}: must be between {lo:g} and {hi:g}")
         out[k] = v
-    if not ("09:15" <= out["entry_start"] < out["entry_end"] <= out["exit_time"] <= "15:25"):
-        raise ValueError("Times must run 09:15 ≤ entry from < entry until ≤ exit ≤ 15:25")
-    if out["max_loss_day"] <= 0:
-        raise ValueError("Max loss per day is required")
+    if not ("09:15" <= out["entry_start"] < out["entry_end"] <= out["roll_until"] <= out["exit_time"] <= "15:25"):
+        raise ValueError("Times must run 09:15 ≤ entry from < entry until ≤ no new sells after ≤ exit ≤ 15:25")
+    if out["max_loss_day"] >= out["capital"]:
+        raise ValueError("Max loss per day must be below the capital")
     return out
 
 
@@ -96,9 +102,15 @@ class PaperAlgo:
             with open(path) as f:
                 saved = json.load(f)
             self.data.update(saved)
-            self.data["config"] = {**_defaults(), **saved.get("config", {})}
+            old = saved.get("config", {})
+            # Settings from the old iron-fly engine don't carry over: start from the defaults
+            self.data["config"] = validate_config({}, old if "capital" in old else {})
         except (OSError, ValueError):
             pass
+        t = self.data.get("today")
+        if t and "sides" not in t:  # state from the old iron-fly engine: close its books
+            self._archive(t)
+            self.data["today"] = None
 
     # ---------- persistence ----------
     def save(self):
@@ -115,128 +127,133 @@ class PaperAlgo:
     def today(self) -> Dict[str, Any]:
         return self.data["today"]
 
+    def _archive(self, t: Dict[str, Any]):
+        if t.get("trades") or t.get("status") == "open" or t.get("sells"):
+            self.data["history"].insert(0, {
+                "date": t["day"], "index": t.get("index"), "pnl": round(t.get("pnl", 0), 2),
+                "trades": t.get("sells") or t.get("trades", 0), "lots": t.get("lots"),
+                "result": t.get("reason") or t.get("status"),
+            })
+            del self.data["history"][HISTORY_DAYS:]
+
     def _log(self, now: datetime, text: str, out: List[Dict], push: bool = True, urgent: bool = False):
         self.today["log"].append({"t": now.strftime("%H:%M:%S"), "text": text})
         if push:
             out.append({"title": f"Algo (paper): {text.split(':')[0]}", "body": text, "urgent": urgent})
 
     def _new_day(self, day: str):
-        t = self.today
-        if t and t.get("day") != day and (t.get("trades") or t.get("status") == "open"):
-            self.data["history"].insert(0, {
-                "date": t["day"], "index": t.get("index"), "pnl": round(t.get("pnl", 0), 2),
-                "trades": t.get("trades", 0), "adjustments": t.get("adjustments", 0),
-                "result": t.get("reason") or t.get("status"),
-            })
-            del self.data["history"][HISTORY_DAYS:]
+        if self.today and self.today.get("day") != day:
+            self._archive(self.today)
         self.data["today"] = {
-            "day": day, "status": "waiting", "reason": "", "index": None, "lot": 0, "qty": 0,
-            "legs": [], "center": None, "entry_straddle": None, "credit0": 0.0, "max_loss": 0.0,
-            "realized": 0.0, "pnl": 0.0, "peak": 0.0, "adjustments": 0, "trades": 0,
-            "above_vwap_since": None, "mtm": [], "log": [], "wait": "",
+            "day": day, "status": "waiting", "reason": "", "wait": "", "index": None,
+            "lot": 0, "lots": 0, "qty": 0, "sizing": None,
+            "sides": {}, "realized": 0.0, "pnl": 0.0, "peak": 0.0, "low": 0.0, "sells": 0,
+            "mtm": [], "log": [],
         }
 
     # ---------- pricing ----------
-    def _slip(self) -> float:
-        return self.cfg["slippage_pct"] / 100.0
-
     def _fill(self, action: str, ltp: float) -> float:
-        s = self._slip()
+        s = self.cfg["slippage_pct"] / 100.0
         return round(ltp * (1 - s) if action == "SELL" else ltp * (1 + s), 2)
 
     @staticmethod
-    def _ltp(chain: Dict[float, Dict], leg: Dict) -> Optional[float]:
-        row = chain.get(leg["strike"])
-        px = row and row.get("call_ltp" if leg["type"] == "CE" else "put_ltp")
-        return px or None
+    def _px(chain: Dict[float, Dict], opt_type: str, strike: float) -> Optional[float]:
+        row = chain.get(strike)
+        return (row and row.get("call_ltp" if opt_type == "CE" else "put_ltp")) or None
 
-    def _open_mtm(self) -> float:
-        t = self.today
-        total = 0.0
-        for l in t["legs"]:
-            d = (l["entry"] - l["ltp"]) if l["action"] == "SELL" else (l["ltp"] - l["entry"])
-            total += d * t["qty"]
-        return total
+    @staticmethod
+    def _token(chain: Dict[float, Dict], opt_type: str, strike: float) -> Optional[str]:
+        row = chain.get(strike)
+        return row and row.get("call_token" if opt_type == "CE" else "put_token")
 
-    def _close_legs(self) -> float:
-        """Exit every open leg at LTP with slippage; returns realized P&L of those legs."""
-        t = self.today
-        got = 0.0
-        for l in t["legs"]:
-            out = self._fill("BUY" if l["action"] == "SELL" else "SELL", l["ltp"])
-            got += ((l["entry"] - out) if l["action"] == "SELL" else (out - l["entry"])) * t["qty"]
-        t["realized"] += got
-        t["legs"] = []
+    def _side_pnl(self, s: Dict[str, Any]) -> float:
+        q = self.today["qty"]
+        open_part = 0.0
+        if s["status"] == "open":
+            open_part = ((s["short"]["entry"] - s["short"]["ltp"]) + (s["hedge"]["ltp"] - s["hedge"]["entry"])) * q
+        return s["realized"] + open_part
+
+    def _plan_side(self, opt_type: str, m: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Short at ATM, hedge `wing_mult` × straddle further out. None if a price is missing."""
+        atm, gap = m["atm"], m["gap"]
+        dist = max(gap, math.ceil(self.cfg["wing_mult"] * (m["straddle"] or 0) / gap) * gap)
+        hedge_k = atm + dist if opt_type == "CE" else atm - dist
+        sp, hp = self._px(m["chain"], opt_type, atm), self._px(m["chain"], opt_type, hedge_k)
+        if not (sp and hp):
+            return None
+        return {"type": opt_type, "dist": dist,
+                "short": {"strike": atm, "ltp": sp, "token": self._token(m["chain"], opt_type, atm)},
+                "hedge": {"strike": hedge_k, "ltp": hp, "token": self._token(m["chain"], opt_type, hedge_k)}}
+
+    def _open_side(self, plan: Dict[str, Any], prev: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        cfg = self.cfg
+        short = dict(plan["short"], entry=self._fill("SELL", plan["short"]["ltp"]))
+        hedge = dict(plan["hedge"], entry=self._fill("BUY", plan["hedge"]["ltp"]))
+        side = prev or {"type": plan["type"], "realized": 0.0, "rolls": -1, "booked": 0}
+        side.update(status="open", short=short, hedge=hedge, rolls=side["rolls"] + 1,
+                    target_px=round(short["entry"] * (1 - cfg["leg_target_pct"] / 100), 2),
+                    sl_px=round(short["entry"] * (1 + cfg["leg_sl_pct"] / 100), 2))
+        self.today["sells"] += 1
+        return side
+
+    def _close_side(self, s: Dict[str, Any], status: str) -> float:
+        q = self.today["qty"]
+        out_s = self._fill("BUY", s["short"]["ltp"])
+        out_h = self._fill("SELL", s["hedge"]["ltp"])
+        got = ((s["short"]["entry"] - out_s) + (out_h - s["hedge"]["entry"])) * q
+        s["realized"] += got
+        s["status"] = status
+        s["exit"] = {"short": out_s, "hedge": out_h}
         return got
 
-    def _build_fly(self, m: Dict[str, Any], budget: float) -> Optional[Dict[str, Any]]:
-        """ATM fly sized so its own max loss fits in `budget`. None (with t['wait']) if it can't."""
-        t, cfg = self.today, self.cfg
-        gap, center, straddle, chain, lot = m["gap"], m["atm"], m["straddle"], m["chain"], m["lot"]
-        if not (center and straddle and lot):
-            t["wait"] = "Waiting for live prices"
-            return None
-        dist = max(gap, math.ceil(cfg["wing_mult"] * straddle / gap) * gap)
-        while dist >= gap:
-            legs = [
-                {"action": "SELL", "type": "CE", "strike": center},
-                {"action": "SELL", "type": "PE", "strike": center},
-                {"action": "BUY", "type": "CE", "strike": center + dist},
-                {"action": "BUY", "type": "PE", "strike": center - dist},
-            ]
-            pxs = [self._ltp(chain, l) for l in legs]
-            if not all(pxs):
-                t["wait"] = "Waiting for prices on the fly's strikes"
-                return None
-            for l, px in zip(legs, pxs):
-                l["ltp"] = px
-                l["entry"] = self._fill(l["action"], px)
-            credit = sum(l["entry"] if l["action"] == "SELL" else -l["entry"] for l in legs)
-            loss_u = dist - credit  # worst case per unit at expiry
-            # Sizing also allows for exit slippage on deep in-the-money legs in a crash
-            worst_u = loss_u + self._slip() * 2 * dist
-            if credit > 0 and loss_u > 0:
-                lots = min(cfg["lots"], int(budget // (worst_u * lot)))
-                if lots >= 1:
-                    return {"legs": legs, "lots": lots, "qty": lots * lot, "credit_u": credit,
-                            "loss_u": loss_u, "dist": dist}
-            dist -= gap  # tighter wings: smaller max loss
-        t["wait"] = f"Max loss ₹{budget:,.0f} left is too small for even 1 lot"
-        return None
+    def _size(self, plans: List[Dict[str, Any]], m: Dict[str, Any],
+              margin_fn: Callable[[str, List[Dict], int], Optional[float]]) -> Optional[Dict[str, Any]]:
+        """Lots from the paper capital: margin use and the day's max loss both have to fit."""
+        cfg, lot = self.cfg, m["lot"]
+        legs = [{"token": p["short"]["token"], "action": "SELL"} for p in plans] + \
+               [{"token": p["hedge"]["token"], "action": "BUY"} for p in plans]
+        margin1, src = None, "broker"
+        try:
+            margin1 = margin_fn(m["index"], legs, lot)
+        except Exception as e:
+            logger.info(f"Algo margin: {e}")
+        if not margin1:
+            # Estimate: 2% exposure per short leg + the hedged spread's width
+            src = "estimate"
+            margin1 = sum(0.02 * m["spot"] * lot + min(p["dist"], 0.035 * m["spot"]) * lot for p in plans)
+        by_margin = int(cfg["capital"] * cfg["margin_use_pct"] / 100 // margin1)
+        # Worst ordinary day: both sides stopped out, with exit slippage
+        slip = cfg["slippage_pct"] / 100
+        loss1 = sum(p["short"]["ltp"] * (cfg["leg_sl_pct"] / 100 + 2 * slip) + p["hedge"]["ltp"] * 2 * slip
+                    for p in plans) * lot
+        if cfg["gap_safe"]:
+            # A gap runs one side to its hedge: that side loses width − its credit, the other keeps its credit
+            gap1 = max(p["dist"] - (p["short"]["ltp"] - p["hedge"]["ltp"]) + 2 * slip * p["dist"] for p in plans) * lot
+            gap1 -= min(p["short"]["ltp"] - p["hedge"]["ltp"] for p in plans) * lot * 0.5  # keep only half of it
+            loss1 = max(loss1, gap1)
+        by_loss = int(cfg["max_loss_day"] // loss1) if loss1 > 0 else by_margin
+        lots = min(by_margin, by_loss)
+        if cfg["lots"]:
+            lots = min(lots, cfg["lots"])
+        limit = "your lots setting" if cfg["lots"] and lots == cfg["lots"] else "max loss" if by_loss <= by_margin else "margin"
+        return {"lots": lots, "margin_lot": round(margin1, 2), "margin_src": src, "by_margin": by_margin,
+                "by_loss": by_loss, "loss_lot": round(loss1, 2), "limit": limit,
+                "margin_used": round(margin1 * lots, 2)}
 
-    def _open(self, now: datetime, m: Dict[str, Any], out: List[Dict], why: str) -> bool:
+    # ---------- exits ----------
+    def _close_all(self, now: datetime, reason: str, out: List[Dict], status: str = "done", urgent: bool = False):
         t = self.today
-        budget = self.cfg["max_loss_day"] + min(0.0, t["realized"])
-        fly = self._build_fly(m, budget)
-        if not fly:
-            return False
-        first = not t["trades"] and not t["legs"] and t["credit0"] == 0
-        t.update(index=m["index"], lot=m["lot"], qty=fly["qty"], legs=fly["legs"], center=m["atm"],
-                 max_loss=round(fly["loss_u"] * fly["qty"], 2), status="open", wait="")
-        if first or why == "entry":
-            t["entry_straddle"] = m["straddle"]
-            t["credit0"] = round(fly["credit_u"] * fly["qty"], 2)
-            t["peak"] = 0.0
-        s = lambda v: f"{v:,.0f}"
-        text = (f"{'Entered' if why == 'entry' else 'Re-centred'}: {m['index']} iron fly {s(m['atm'])} "
-                f"(wings {s(m['atm'] - fly['dist'])}/{s(m['atm'] + fly['dist'])}), {fly['lots']} lot · "
-                f"credit {inr(fly['credit_u'] * fly['qty'])} · max loss {inr(-fly['loss_u'] * fly['qty'])}")
-        self._log(now, text, out)
-        return True
-
-    def _exit(self, now: datetime, reason: str, out: List[Dict], stopped: bool = False, urgent: bool = False):
-        t = self.today
-        self._close_legs()
-        t["pnl"] = round(t["realized"], 2)
-        t["trades"] += 1
-        t["status"] = "stopped" if stopped else "done"
-        t["reason"] = reason
+        for s in t["sides"].values():
+            if s["status"] == "open":
+                self._close_side(s, "closed")
+        t["pnl"] = round(sum(s["realized"] for s in t["sides"].values()), 2)
+        t["status"], t["reason"] = status, reason
         self._log(now, f"Exited: {reason} · day P&L {inr(t['pnl'])}", out, urgent=urgent)
 
     # ---------- main step ----------
     def step(self, now: datetime, market: Callable[[str], Optional[Dict[str, Any]]],
-             expiry_index: str, vix: Optional[float], event_today: Optional[str]) -> List[Dict]:
-        """Advance one tick. `market(index)` returns spot/atm/gap/straddle/vwap/lot/chain or None."""
+             expiry_index: str, vix: Optional[float], event_ahead: Optional[str],
+             margin_fn: Callable[[str, List[Dict], int], Optional[float]] = lambda index, legs, qty: None) -> List[Dict]:
         out: List[Dict] = []
         day = now.strftime("%Y-%m-%d")
         if not self.today or self.today.get("day") != day:
@@ -248,50 +265,58 @@ class PaperAlgo:
             m = market(t["index"])
             if not m:
                 return out
-            for l in t["legs"]:
-                px = self._ltp(m["chain"], l)
-                if px:
-                    l["ltp"] = px
-            t["pnl"] = round(t["realized"] + self._open_mtm(), 2)
-            t["peak"] = max(t["peak"], t["pnl"])
+            for s in t["sides"].values():
+                if s["status"] == "open":
+                    s["short"]["ltp"] = self._px(m["chain"], s["type"], s["short"]["strike"]) or s["short"]["ltp"]
+                    s["hedge"]["ltp"] = self._px(m["chain"], s["type"], s["hedge"]["strike"]) or s["hedge"]["ltp"]
+            t["pnl"] = round(sum(self._side_pnl(s) for s in t["sides"].values()), 2)
+            t["peak"], t["low"] = max(t["peak"], t["pnl"]), min(t["low"], t["pnl"])
             if not t["mtm"] or t["mtm"][-1][0] != hm:
                 t["mtm"].append([hm, t["pnl"]])
             else:
                 t["mtm"][-1][1] = t["pnl"]
-            c0, pnl = t["credit0"], t["pnl"]
 
             if not self.data["enabled"]:
-                return self._exit(now, "Algo turned off", out) or out
-            if pnl <= -cfg["max_loss_day"]:
-                return self._exit(now, f"Max loss of ₹{cfg['max_loss_day']:,.0f} hit", out, stopped=True, urgent=True) or out
-            if pnl <= -cfg["sl_pct"] / 100 * c0:
-                return self._exit(now, f"Stop-loss ({cfg['sl_pct']:g}% of credit)", out, urgent=True) or out
-            if pnl >= cfg["target_pct"] / 100 * c0:
-                return self._exit(now, f"Target ({cfg['target_pct']:g}% of credit)", out) or out
-            if cfg["max_profit_day"] and pnl >= cfg["max_profit_day"]:
-                return self._exit(now, f"Day profit ₹{cfg['max_profit_day']:,.0f} reached", out) or out
-            if (cfg["trail_start_pct"] and t["peak"] >= cfg["trail_start_pct"] / 100 * c0
-                    and pnl <= t["peak"] - cfg["trail_gap_pct"] / 100 * c0):
-                return self._exit(now, f"Trailing stop (peak {inr(t['peak'])})", out) or out
-            if cfg["vwap_exit_pct"] and m.get("vwap") and m.get("straddle"):
-                if m["straddle"] > m["vwap"] * (1 + cfg["vwap_exit_pct"] / 100):
-                    t["above_vwap_since"] = t["above_vwap_since"] or now.timestamp()
-                    if now.timestamp() - t["above_vwap_since"] >= cfg["vwap_exit_min"] * 60:
-                        return self._exit(now, f"Straddle {cfg['vwap_exit_pct']:g}% above VWAP for {cfg['vwap_exit_min']} min", out) or out
-                else:
-                    t["above_vwap_since"] = None
+                self._close_all(now, "Algo turned off", out)
+                return out
+            if t["pnl"] <= -cfg["max_loss_day"]:
+                self._close_all(now, f"Max loss of ₹{cfg['max_loss_day']:,.0f} hit: done for the day", out, "stopped", True)
+                return out
+            if cfg["max_profit_day"] and t["pnl"] >= cfg["max_profit_day"]:
+                self._close_all(now, f"Day profit ₹{cfg['max_profit_day']:,.0f} reached", out)
+                return out
             if hm >= cfg["exit_time"]:
-                return self._exit(now, f"Time exit {cfg['exit_time']}", out) or out
-            if m.get("spot") and t["entry_straddle"] and abs(m["spot"] - t["center"]) >= cfg["adjust_trigger"] * t["entry_straddle"]:
-                if t["adjustments"] >= cfg["max_adjustments"]:
-                    return self._exit(now, f"Market ran away after {t['adjustments']} adjustment(s)", out) or out
-                got = self._close_legs()
-                t["adjustments"] += 1
-                self._log(now, f"Adjustment {t['adjustments']}: spot {m['spot']:,.0f} moved from {t['center']:,.0f}, "
-                               f"closed the fly ({inr(got)})", out, push=False)
-                if not self._open(now, m, out, "adjust"):
-                    t["pnl"] = round(t["realized"], 2)
-                    return self._exit(now, f"Could not re-centre: {t['wait']}", out) or out
+                self._close_all(now, f"Time exit {cfg['exit_time']}", out)
+                return out
+
+            for typ in SIDES:
+                s = t["sides"].get(typ)
+                if not s or s["status"] != "open":
+                    continue
+                k = f"{s['short']['strike']:,.0f} {typ}"
+                if s["short"]["ltp"] >= s["sl_px"]:
+                    got = self._close_side(s, "stopped")
+                    self._log(now, f"{typ} stop-loss: {k} at {s['short']['ltp']:.2f} (sold {s['short']['entry']:.2f}), "
+                                   f"side cut {inr(got)}. Staying out of {typ} today", out, urgent=True)
+                elif s["short"]["ltp"] <= s["target_px"]:
+                    got = self._close_side(s, "booked")
+                    s["booked"] += 1
+                    msg = f"{typ} target: {k} decayed to {s['short']['ltp']:.2f} (sold {s['short']['entry']:.2f}), booked {inr(got)}"
+                    plan = self._plan_side(typ, m) if hm < cfg["roll_until"] and s["rolls"] < cfg["max_rolls"] else None
+                    if plan:
+                        self._open_side(plan, s)
+                        msg += f". Sold {typ} again at ATM {plan['short']['strike']:,.0f} @ {s['short']['entry']:.2f} (roll {s['rolls']}/{cfg['max_rolls']})"
+                    else:
+                        s["status"] = "closed"
+                        msg += ". No re-sell: " + ("after the cut-off" if hm >= cfg["roll_until"] else "roll limit reached"
+                                                   if s["rolls"] >= cfg["max_rolls"] else "no price")
+                    self._log(now, msg, out)
+            if not any(s["status"] == "open" for s in t["sides"].values()):
+                t["pnl"] = round(sum(s["realized"] for s in t["sides"].values()), 2)
+                stopped = [x for x, s in t["sides"].items() if s["status"] == "stopped"]
+                t["status"] = "done"
+                t["reason"] = f"Both sides done ({', '.join(stopped) + ' stopped' if stopped else 'targets booked'})"
+                self._log(now, f"Day over: {t['reason']} · day P&L {inr(t['pnl'])}", out)
             return out
 
         # ---- not in a trade ----
@@ -308,8 +333,8 @@ class PaperAlgo:
             t["status"], t["reason"] = "skipped", f"Skipped: VIX {vix:.1f} above {cfg['max_vix']:g}"
             self._log(now, t["reason"], out)
             return out
-        if cfg["skip_events"] and event_today:
-            t["status"], t["reason"] = "skipped", f"Skipped: {event_today}"
+        if cfg["skip_events"] and event_ahead:
+            t["status"], t["reason"] = "skipped", f"Skipped: {event_ahead}"
             self._log(now, t["reason"], out)
             return out
         index = expiry_index if cfg["index"] == "auto" else cfg["index"]
@@ -324,7 +349,25 @@ class PaperAlgo:
             if m["straddle"] >= m["vwap"]:
                 t["wait"] = f"Straddle {m['straddle']:.1f} is above VWAP {m['vwap']:.1f}: waiting for it to dip below"
                 return out
-        self._open(now, m, out, "entry")
+        plans = [self._plan_side(x, m) for x in SIDES]
+        if not all(plans):
+            t["wait"] = "Waiting for prices on the ATM and hedge strikes"
+            return out
+        size = self._size(plans, m, margin_fn)
+        if size["lots"] < 1:
+            t["wait"] = (f"Not even 1 lot fits: 1 lot needs ₹{size['margin_lot']:,.0f} margin and can lose "
+                         f"₹{size['loss_lot']:,.0f} if both sides stop out")
+            return out
+        t.update(index=index, lot=m["lot"], lots=size["lots"], qty=size["lots"] * m["lot"], sizing=size,
+                 status="open", wait="")
+        for p in plans:
+            t["sides"][p["type"]] = self._open_side(p, None)
+        ce, pe = t["sides"]["CE"], t["sides"]["PE"]
+        credit = (ce["short"]["entry"] + pe["short"]["entry"] - ce["hedge"]["entry"] - pe["hedge"]["entry"]) * t["qty"]
+        self._log(now, (f"Entered: {index} straddle {m['atm']:,.0f} · {size['lots']} lots ({t['qty']} qty) · "
+                        f"CE @ {ce['short']['entry']:.2f}, PE @ {pe['short']['entry']:.2f} · hedges "
+                        f"{ce['hedge']['strike']:,.0f} CE / {pe['hedge']['strike']:,.0f} PE · net credit {inr(credit)} · "
+                        f"margin ₹{size['margin_used']:,.0f} ({size['limit']} sets the size)"), out)
         return out
 
     def exit_now(self, now: datetime, market: Callable[[str], Optional[Dict[str, Any]]]) -> List[Dict]:
@@ -334,17 +377,17 @@ class PaperAlgo:
             return out
         m = market(t["index"])
         if m:
-            for l in t["legs"]:
-                px = self._ltp(m["chain"], l)
-                if px:
-                    l["ltp"] = px
-        self._exit(now, "Exited by you", out)
+            for s in t["sides"].values():
+                if s["status"] == "open":
+                    s["short"]["ltp"] = self._px(m["chain"], s["type"], s["short"]["strike"]) or s["short"]["ltp"]
+                    s["hedge"]["ltp"] = self._px(m["chain"], s["type"], s["hedge"]["strike"]) or s["hedge"]["ltp"]
+        self._close_all(now, "Exited by you", out)
         return out
 
     def public(self) -> Dict[str, Any]:
         hist = self.data["history"]
-        wins = [h for h in hist if h["pnl"] > 0]
-        traded = [h for h in hist if h["trades"]]
+        traded = [h for h in hist if h.get("trades")]
+        wins = [h for h in traded if h["pnl"] > 0]
         return {
             "enabled": self.data["enabled"], "paper": True, "config": self.cfg,
             "spec": {k: {"type": v[0].__name__, "min": v[1], "max": v[2], "label": v[4]} for k, v in CONFIG_SPEC.items()},
