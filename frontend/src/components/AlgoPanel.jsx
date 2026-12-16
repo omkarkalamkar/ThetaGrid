@@ -18,7 +18,7 @@ const STATUS = {
 
 // Rules shown in groups; keys come from the server's spec
 const GROUPS = [
-  { title: 'Capital & risk (must)', keys: ['capital', 'margin_use_pct', 'max_loss_day', 'gap_safe', 'max_profit_day', 'lots'] },
+  { title: 'Capital & risk (must)', keys: ['capital', 'sizing', 'margin_use_pct', 'max_loss_day', 'lock_at', 'lock_keep_pct', 'max_profit_day', 'gap_safe', 'lots'] },
   { title: 'Each side (CE / PE)', keys: ['leg_target_pct', 'leg_sl_pct', 'max_rolls', 'wing_mult'] },
   { title: 'Timing', keys: ['entry_start', 'entry_end', 'roll_until', 'exit_time'] },
   { title: 'Filters', keys: ['index', 'need_below_vwap', 'max_vix', 'skip_events', 'slippage_pct'] },
@@ -88,6 +88,17 @@ function Rules({ algo, onSaved }) {
                 <label key={k} className="al-field al-check">
                   <input type="checkbox" checked={!!form[k]} onChange={e => set(k, e.target.checked)} />
                   <span>{sp.label}</span>
+                </label>
+              )
+            }
+            if (k === 'sizing') {
+              return (
+                <label key={k} className="al-field">
+                  <span>{sp.label}</span>
+                  <select value={form[k]} onChange={e => set(k, e.target.value)}>
+                    <option value="risk">Risk (safer)</option>
+                    <option value="margin">Full margin</option>
+                  </select>
                 </label>
               )
             }

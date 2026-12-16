@@ -26,8 +26,11 @@ CONFIG_SPEC: Dict[str, tuple] = {
     "capital":          (float, 50000, 1e9, 1000000, "Paper capital (₹)"),
     "margin_use_pct":   (float, 10, 100, 50, "Use up to this % of capital as margin"),
     "lots":             (int,   0, 200, 0, "Lots (0 = size from capital)"),
+    "sizing":           (str,   None, None, "risk", "Size by: risk (margin and max loss) or margin (full use)"),
     "max_loss_day":     (float, 500, 1e8, 20000, "Max loss per day (₹)"),
     "max_profit_day":   (float, 0, 1e8, 0, "Book the day at this profit (₹, 0 = off)"),
+    "lock_at":          (float, 0, 1e8, 10000, "Profit lock starts at day P&L (₹, 0 = off)"),
+    "lock_keep_pct":    (float, 10, 95, 50, "…then exit if P&L falls below this % of the day's peak"),
     "leg_target_pct":   (float, 5, 95, 50, "Side target: sold leg decays by %"),
     "leg_sl_pct":       (float, 5, 200, 30, "Side stop-loss: sold leg rises by %"),
     "max_rolls":        (int,   0, 10, 3, "Max re-sells per side after a target"),
@@ -63,6 +66,11 @@ def validate_config(raw: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, A
             continue
         if typ is str:
             v = str(v).strip()
+            if k == "sizing":
+                if v.lower() not in ("risk", "margin"):
+                    raise ValueError("Size by must be risk or margin")
+                out[k] = v.lower()
+                continue
             if k == "index":
                 v = v.upper()
                 if v not in ("AUTO", "NIFTY", "SENSEX"):
@@ -232,10 +240,12 @@ class PaperAlgo:
             gap1 -= min(p["short"]["ltp"] - p["hedge"]["ltp"] for p in plans) * lot * 0.5  # keep only half of it
             loss1 = max(loss1, gap1)
         by_loss = int(cfg["max_loss_day"] // loss1) if loss1 > 0 else by_margin
-        lots = min(by_margin, by_loss)
+        # "margin" sizing fills the margin; the day's max loss is then only enforced by the hard stop
+        lots = by_margin if cfg["sizing"] == "margin" else min(by_margin, by_loss)
         if cfg["lots"]:
             lots = min(lots, cfg["lots"])
-        limit = "your lots setting" if cfg["lots"] and lots == cfg["lots"] else "max loss" if by_loss <= by_margin else "margin"
+        limit = ("your lots setting" if cfg["lots"] and lots == cfg["lots"]
+                 else "margin" if cfg["sizing"] == "margin" or by_margin < by_loss else "max loss")
         return {"lots": lots, "margin_lot": round(margin1, 2), "margin_src": src, "by_margin": by_margin,
                 "by_loss": by_loss, "loss_lot": round(loss1, 2), "limit": limit,
                 "margin_used": round(margin1 * lots, 2)}
@@ -284,6 +294,9 @@ class PaperAlgo:
                 return out
             if cfg["max_profit_day"] and t["pnl"] >= cfg["max_profit_day"]:
                 self._close_all(now, f"Day profit ₹{cfg['max_profit_day']:,.0f} reached", out)
+                return out
+            if cfg["lock_at"] and t["peak"] >= cfg["lock_at"] and t["pnl"] <= t["peak"] * cfg["lock_keep_pct"] / 100:
+                self._close_all(now, f"Profit lock: kept {cfg['lock_keep_pct']:g}% of the peak {inr(t['peak'])}", out)
                 return out
             if hm >= cfg["exit_time"]:
                 self._close_all(now, f"Time exit {cfg['exit_time']}", out)
