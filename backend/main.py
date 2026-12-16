@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pytz
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -32,6 +32,7 @@ import algo
 import doctor
 import insights
 import push
+import security
 import server_alerts
 import trade
 from persistence import load_persistence, update_persistence
@@ -101,6 +102,28 @@ def require_admin(x_admin_token: Optional[str] = Header(default=None)):
         return True
     if not x_admin_token or not hmac.compare_digest(x_admin_token.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing admin token")
+    return True
+
+
+device_guard = security.DeviceGuard()
+
+
+def _client_ip(request: Request) -> str:
+    # nginx appends the real client address last; earlier entries can be forged by the client
+    fwd = request.headers.get("x-forwarded-for", "")
+    return (fwd.split(",")[-1].strip() if fwd else "") or request.headers.get("x-real-ip") or \
+        (request.client.host if request.client else "?")
+
+
+def require_action(x_device_token: Optional[str] = Header(default=None)):
+    """
+    Actions that change the account need a device trusted with the security code (ACTION_CODE).
+    403 (not 401: the UI clears its admin token on 401) with a code the UI turns into the code prompt.
+    """
+    if not device_guard.configured():
+        raise HTTPException(status_code=403, detail="security_code_not_set")
+    if not device_guard.check(x_device_token):
+        raise HTTPException(status_code=403, detail="security_code_required")
     return True
 
 
@@ -805,7 +828,7 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Admin-Token"],
+    allow_headers=["Content-Type", "X-Admin-Token", "X-Device-Token"],
 )
 
 
@@ -837,7 +860,7 @@ class BrokerLoginRequest(BaseModel):
 
 
 @app.post("/api/broker/login")
-async def broker_login(req: BrokerLoginRequest, _: bool = Depends(require_admin)):
+async def broker_login(req: BrokerLoginRequest, _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     """Verify broker credentials with Angel One, then save them and start the live feed."""
     if req.broker.lower() != "angelone":
         raise HTTPException(status_code=400, detail="Currently only Angel One is supported.")
@@ -869,7 +892,7 @@ async def broker_login(req: BrokerLoginRequest, _: bool = Depends(require_admin)
 
 
 @app.post("/api/broker/logout")
-async def broker_logout(_: bool = Depends(require_admin)):
+async def broker_logout(_: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     """Disconnect the broker and clear saved credentials."""
     live_engine.stop()
     smart_client.logout()
@@ -1344,7 +1367,7 @@ async def trade_margin(req: TradeRequest, _: bool = Depends(require_admin)):
 
 
 @app.post("/api/trade/execute")
-async def trade_execute(req: TradeRequest, _: bool = Depends(require_admin)):
+async def trade_execute(req: TradeRequest, _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     """Place the position: hedges (BUY) first, SELLs only after every hedge is filled."""
     _broker_ready()
     index = _check_index(req.index)
@@ -1424,7 +1447,7 @@ async def exit_all_preview(_: bool = Depends(require_admin)):
 
 
 @app.post("/api/trade/exit-all")
-async def exit_all(req: ExitAllRequest, _: bool = Depends(require_admin)):
+async def exit_all(req: ExitAllRequest, _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     """Close every open option position: in each group the buy-backs go first, then the hedges are sold."""
     _broker_ready()
     if not _market_open_for_orders(now_ist()):
@@ -1842,7 +1865,7 @@ async def algo_state(_: bool = Depends(require_admin)):
 
 
 @app.post("/api/algo/config")
-async def algo_config(cfg: Dict[str, Any], _: bool = Depends(require_admin)):
+async def algo_config(cfg: Dict[str, Any], _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     try:
         algo_engine.data["config"] = algo.validate_config(cfg, algo_engine.cfg)
     except ValueError as e:
@@ -1855,14 +1878,14 @@ async def algo_config(cfg: Dict[str, Any], _: bool = Depends(require_admin)):
 
 
 @app.post("/api/algo/enable")
-async def algo_enable(req: AlgoEnableRequest, _: bool = Depends(require_admin)):
+async def algo_enable(req: AlgoEnableRequest, _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     algo_engine.data["enabled"] = req.enabled
     algo_engine.save()
     return algo_engine.public()
 
 
 @app.post("/api/algo/exit")
-async def algo_exit(_: bool = Depends(require_admin)):
+async def algo_exit(_: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     notes = algo_engine.exit_now(now_ist(), _algo_market)
     algo_engine.save()
     _algo_send(notes)
@@ -1882,6 +1905,49 @@ class PnlLimitsRequest(BaseModel):
     target: Optional[float] = None
     stoploss: Optional[float] = None
     auto_exit: bool = False
+
+
+class DeviceTrustRequest(BaseModel):
+    code: str
+    label: str = ""
+
+
+class DeviceRevokeRequest(BaseModel):
+    id: Optional[str] = None  # None = every device
+
+
+@app.get("/api/auth/device")
+async def device_status(x_device_token: Optional[str] = Header(default=None)):
+    d = device_guard.check(x_device_token)
+    return {"configured": device_guard.configured(), "trusted": bool(d), "id": d["id"] if d else None}
+
+
+@app.post("/api/auth/device")
+async def device_trust(req: DeviceTrustRequest, request: Request):
+    """Right security code -> a token that trusts this device for every later action."""
+    if not device_guard.configured():
+        raise HTTPException(status_code=403, detail="security_code_not_set")
+    try:
+        out = device_guard.trust(req.code, _client_ip(request), req.label)
+    except security.RateLimited as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    if not out:
+        logger.warning(f"Wrong security code from {_client_ip(request)}")
+        raise HTTPException(status_code=400, detail="Wrong security code")
+    logger.info(f"Device trusted: {req.label[:60]} ({out['id']})")
+    return out
+
+
+@app.get("/api/auth/devices")
+async def device_list(_act: bool = Depends(require_action), x_device_token: Optional[str] = Header(default=None)):
+    d = device_guard.check(x_device_token)
+    return {"devices": device_guard.public(d["id"] if d else None)}
+
+
+@app.post("/api/auth/devices/revoke")
+async def device_revoke(req: DeviceRevokeRequest, _act: bool = Depends(require_action)):
+    device_guard.revoke(req.id)
+    return {"devices": device_guard.public()}
 
 
 @app.get("/api/push/key")
@@ -1930,7 +1996,7 @@ async def get_pnl_limits(_: bool = Depends(require_admin)):
 
 
 @app.post("/api/pnl-limits")
-async def set_pnl_limits(req: PnlLimitsRequest, _: bool = Depends(require_admin)):
+async def set_pnl_limits(req: PnlLimitsRequest, _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
     for v in (req.target, req.stoploss):
         if v is not None and (v < 0 or v > 1e8):
             raise HTTPException(status_code=400, detail="Enter an amount in rupees")

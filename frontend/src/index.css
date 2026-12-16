@@ -1768,3 +1768,17 @@ body::before {
 .al-side-pnl { margin-left: auto; font-feature-settings: 'tnum' 1; }
 .al-side-pnl.up { color: #059669; } .al-side-pnl.down { color: #dc2626; }
 .al-side-line { font-size: 12px; color: #334155; font-feature-settings: 'tnum' 1; }
+
+/* Security code prompt */
+.sc-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: flex; align-items: center; justify-content: center; z-index: 5000; padding: 16px; }
+.sc-card { background: #fff; border-radius: 16px; padding: 20px; width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+.sc-icon { font-size: 26px; text-align: center; }
+.sc-title { font-size: 17px; font-weight: 800; text-align: center; color: #0f172a; }
+.sc-sub { font-size: 12.5px; color: #64748b; text-align: center; line-height: 1.4; }
+.sc-input { font-size: 18px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; text-align: center; letter-spacing: 3px; }
+.sc-err { font-size: 12.5px; color: #b91c1c; text-align: center; }
+.sc-row { display: flex; gap: 8px; }
+.sc-row > button { flex: 1; }
+.sc-dev { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #475569; flex-wrap: wrap; }
+.sc-dev b.ok { color: #059669; }
+.sc-dev button { border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer; }

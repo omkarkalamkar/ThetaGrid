@@ -1,5 +1,34 @@
 import { useState, useEffect, useRef } from 'react'
 import { pushSupport, currentSubscription, enablePush, disablePush, syncPush, testPush, isIOS } from '../push'
+import { adminFetch, deviceStatus, forgetDevice } from '../api'
+
+// Security code status for this device, and a way to sign devices out
+function DeviceSecurity() {
+  const [st, setSt] = useState(null)
+  const [msg, setMsg] = useState(null)
+  const load = () => deviceStatus().then(setSt).catch(() => setSt(null))
+  useEffect(() => { load() }, [])
+  if (!st) return null
+  const revoke = async (all) => {
+    if (all && !window.confirm('Sign out every device? Each one will need the security code again.')) return
+    try {
+      await adminFetch('/auth/devices/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: all ? null : st.id }) })
+      forgetDevice()
+      setMsg(all ? 'All devices signed out.' : 'This device is forgotten.')
+    } catch (e) { setMsg(e.message) }
+    load()
+  }
+  return (
+    <div className="sc-dev">
+      🔒 {!st.configured ? <span>Security code not set on the server</span>
+        : st.trusted ? <><b className="ok">This device is trusted</b>
+          <button onClick={() => revoke(false)}>Forget this device</button>
+          <button onClick={() => revoke(true)}>Sign out all devices</button></>
+        : <span>Orders, exits and the algo will ask for the security code</span>}
+      {msg && <span>{msg}</span>}
+    </div>
+  )
+}
 
 const PREFS_KEY = 'thetagrid_alert_prefs'
 const LOG_KEY = 'thetagrid_alert_log'
@@ -215,6 +244,7 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
               onChange={enableDesktop}
               disabled={!prefs.enabled || perm === 'denied' || perm === 'unsupported'}
             />
+            <DeviceSecurity />
           </div>
           <div style={{ maxHeight: '300px', overflowY: 'auto', padding: '0 12px' }}>
             {alerts.length === 0 ? (

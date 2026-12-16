@@ -15,6 +15,7 @@ import MobileDashboard from './components/MobileDashboard'
 import EventsPanel from './components/EventsPanel'
 import PositionBuilder from './components/PositionBuilder'
 import AlgoPanel from './components/AlgoPanel'
+import SecurityCodePrompt from './components/SecurityCodePrompt'
 import { expiryIndex } from './expiry'
 import { usePositionsFeed } from './components/Positions'
 import { createAlertState, evaluateAlerts } from './alerts'
@@ -382,6 +383,7 @@ function App() {
         }}
       />
       <AlertToasts toasts={toasts} onDismiss={dismissToast} />
+      <SecurityCodePrompt />
       {showAlgo && (
         <div className="pb-modal-backdrop" onClick={() => setShowAlgo(false)}>
           <div className="pb-modal" onClick={e => e.stopPropagation()}>
