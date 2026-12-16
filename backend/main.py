@@ -29,6 +29,8 @@ from calculations import classify_oi_buildup
 import events
 import ai_review
 import algo
+import alarm
+import market_watch
 import doctor
 import insights
 import push
@@ -808,7 +810,7 @@ async def lifespan(app: FastAPI):
 
     tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty()),
              asyncio.create_task(events.refresh_loop()), asyncio.create_task(guard_loop()),
-             asyncio.create_task(algo_loop())]
+             asyncio.create_task(algo_loop()), asyncio.create_task(watch_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -1833,6 +1835,57 @@ def _algo_margin(index: str, legs: List[Dict], qty: int) -> Optional[float]:
 def _algo_send(notes: List[Dict]):
     for n in notes:
         _notify("algo", n["title"], n["body"], "algo", n.get("urgent", False))
+
+
+# ---------- Timed / early-warning alerts (market_watch.py) ----------
+watch = market_watch.MarketWatch()
+
+
+def _daily_summary() -> str:
+    parts = []
+    for idx in ("nifty", "sensex"):
+        sn = market_state.get(idx, {})
+        if sn.get("spot"):
+            parts.append(f"{idx.upper()} {sn['spot']:,.0f} ({sn.get('change', 0):+.2f}%)")
+    return " · ".join(p for p in parts if p) + ". Review open positions and plan tomorrow's trade."
+
+
+def _watch_send(notes: List[Dict]):
+    loop = asyncio.get_event_loop()
+    for n in notes:
+        logger.info(f"Watch alert: {n['title']}")
+        _notify(n["kind"], n["title"], n["body"], n["key"], n.get("urgent", False))
+        if n.get("call") and alarm.configured():
+            loop.run_in_executor(None, alarm.call, n.get("speech") or n["title"])
+
+
+async def watch_loop():
+    """Every 10s: 15:20 review reminder, GIFT gap alarm, event countdown, writers leaving the walls."""
+    while True:
+        await asyncio.sleep(10)
+        try:
+            now = now_ist()
+            trading = is_trading_day(now) and not _india_holiday_today(now)
+            gn = market_state.get("gift_nifty", {}) or {}
+            stale = not gn.get("updated_at") or time.time() - gn["updated_at"] > GIFT_STALE_AFTER
+            nifty = market_state.get("nifty", {})
+            notes = watch.daily(now, trading, _daily_summary)
+            watch.record_gift_close(now, gn.get("value"), nifty.get("spot"), stale)
+            notes += watch.gap(now, trading, {**gn, "stale": stale}, nifty.get("spot") or nifty.get("prev_close"))
+            notes += watch.events(now, events.upcoming_events(2)["events"])
+            if trading and not market_state.get("demo_mode"):
+                for idx in ("NIFTY", "SENSEX"):
+                    notes += watch.walls(now, idx, market_state.get(idx.lower(), {}).get("spot"), global_chains.get(idx) or [])
+            _watch_send(notes)
+        except Exception as e:
+            logger.warning(f"Watch loop: {e}")
+
+
+@app.post("/api/alarm/ack")
+async def alarm_ack():
+    """Tapping the gap notification stops its repeats (harmless, so no auth)."""
+    watch.ack_gap()
+    return {"ok": True}
 
 
 async def algo_loop():
