@@ -815,7 +815,7 @@ async def lifespan(app: FastAPI):
 
     tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty()),
              asyncio.create_task(events.refresh_loop()), asyncio.create_task(guard_loop()),
-             asyncio.create_task(algo_loop()), asyncio.create_task(watch_loop()), asyncio.create_task(trend_loop())]
+             asyncio.create_task(algo_loop()), asyncio.create_task(watch_loop()), asyncio.create_task(trend_loop()), asyncio.create_task(pnl_fast_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -1417,8 +1417,12 @@ EXIT_MAX_LOTS = 1000  # exits only reduce risk; the freeze-quantity slicing stil
 
 async def _exit_plan() -> Dict[str, Any]:
     """Orders that flatten every open NIFTY/SENSEX option position, grouped by index and product."""
-    _reset_positions_cache()
-    pos = await get_positions(True)
+    for attempt in range(4):
+        _reset_positions_cache()
+        pos = await get_positions(True)
+        if pos.get("status") == "success":
+            break
+        await asyncio.sleep(1.5)  # usually Angel's "exceeding access rate": wait and read again
     if pos.get("status") != "success":
         raise HTTPException(status_code=502, detail=pos.get("message") or "Could not read positions")
     instruments = trade.instrument_map(smart_client.nifty_options + smart_client.sensex_options)
@@ -1707,20 +1711,40 @@ def _live_pnl(positions: List[Dict]) -> Dict[str, Any]:
     return {"pnl": round(total, 2), "open": open_count, "rows": len(positions)}
 
 
+AUTO_EXIT_RETRY_S = 180  # keep retrying a failed auto exit for this long
+_auto_exit_pending: Dict[str, Any] = {}
+
+
 async def _auto_exit(reason: str):
+    """Exit everything; if it cannot (rate limit, lock, error) it stays armed and the guard retries."""
     if not _market_open_for_orders(now_ist()):
         _notify("pnl", "Auto exit skipped", f"{reason}, but the market is closed. Exit from the app.", "auto-exit", True)
+        _auto_exit_pending.clear()
         return
+    if not _auto_exit_pending:
+        _auto_exit_pending.update(reason=reason, until=time.time() + AUTO_EXIT_RETRY_S, tries=0)
+    _auto_exit_pending["tries"] += 1
     if _trade_lock.locked():
-        _notify("pnl", "Auto exit skipped", f"{reason}, but another order is being placed. Check the app.", "auto-exit", True)
+        return  # another order is going through; try again on the next tick
+    try:
+        async with _trade_lock:
+            plan = await _exit_plan()
+            if not plan["groups"]:
+                logger.info(f"Auto exit ({reason}): nothing open")
+                _auto_exit_pending.clear()
+                return
+            out = await _execute_exit(plan)
+    except Exception as e:
+        detail = getattr(e, "detail", None) or str(e)
+        logger.warning(f"Auto exit ({reason}) try {_auto_exit_pending['tries']} failed: {detail}")
+        if time.time() > _auto_exit_pending["until"]:
+            _notify("pnl", "⚠️ Auto exit FAILED: exit manually", f"{reason}, but exit failed: {detail}", "auto-exit", True)
+            _auto_exit_pending.clear()
         return
-    async with _trade_lock:
-        plan = await _exit_plan()
-        if not plan["groups"]:
-            return
-        out = await _execute_exit(plan)
     logger.info(f"Auto exit ({reason}): {out['message']}")
     _notify("pnl", "Auto exit done" if out["ok"] else "Auto exit: check positions", out["message"], "auto-exit", True)
+    if out["ok"] or time.time() > _auto_exit_pending["until"]:
+        _auto_exit_pending.clear()
 
 
 async def _check_pnl(now: datetime):
@@ -1730,6 +1754,11 @@ async def _check_pnl(now: datetime):
     state = _live_pnl(pos["data"])
     if not state["open"]:
         return state
+    await _limit_hit(state)
+    return state
+
+
+async def _limit_hit(state: Dict[str, Any]):
     hit = pnl_limits.check(state["pnl"], today_str())
     if hit:
         lim = pnl_limits.data[hit]
@@ -1742,7 +1771,6 @@ async def _check_pnl(now: datetime):
         logger.info(f"P&L {hit} hit at {state['pnl']}")
         if auto:
             await _auto_exit(f"{word} hit")
-    return state
 
 
 async def _check_doctor():
@@ -1759,6 +1787,29 @@ async def _check_doctor():
     for k in list(_doctor_status):
         if k not in seen:
             del _doctor_status[k]
+
+
+async def pnl_fast_loop():
+    """Every second: P&L limits from the last positions read (refreshed by the guard every 5s) and
+    live prices, so a quick touch of the target or stop-loss is not missed between reads."""
+    while True:
+        await asyncio.sleep(1)
+        try:
+            now = now_ist()
+            if not _market_open_for_orders(now):
+                continue
+            if _auto_exit_pending:
+                if int(time.time()) % 3 == 0:
+                    await _auto_exit(_auto_exit_pending["reason"])
+                continue
+            limits = pnl_limits.data.get("target") or pnl_limits.data.get("stoploss")
+            if not limits or _positions_cache is None or time.time() - _last_positions_fetch > 15:
+                continue
+            state = _live_pnl(_positions_cache)
+            if state["open"]:
+                await _limit_hit(state)
+        except Exception as e:
+            logger.warning(f"P&L fast check: {e}")
 
 
 async def guard_loop():

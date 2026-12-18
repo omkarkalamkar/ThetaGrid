@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import TrendCard from './TrendCard'
 import StraddleChart from './StraddleChart'
-import PCRChart, { PCRHeader } from './PCRChart'
+import PCRChart from './PCRChart'
 import OIBuildupPanel from './OIBuildupPanel'
 import OIHeatmap from './OIHeatmap'
 import Positions from './Positions'
@@ -144,15 +144,6 @@ export default function MobileDashboard({
       </Section>
       <Section title="Key Levels">
         <LevelsTable n={n} s={s} />
-      </Section>
-      <Section
-        className="m-fill"
-        title={<>PCR (OI)<SessionTag date={sessionInfo.pcr.NIFTY || sessionInfo.pcr.SENSEX} /></>}
-        right={<PCRHeader history={pcrHistory} marketData={marketData} />}
-      >
-        <div className="m-fill-body">
-          <Zoomable title="PCR (OI) · NIFTY & SENSEX"><PCRChart history={pcrHistory} /></Zoomable>
-        </div>
       </Section>
     </Page>
   )
