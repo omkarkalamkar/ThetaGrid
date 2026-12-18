@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Line } from 'react-chartjs-2'
-import { Chart as ChartJS, LineElement, PointElement, LinearScale, CategoryScale, Tooltip, Filler } from 'chart.js'
+import { Chart } from 'react-chartjs-2'
+import { Chart as ChartJS, LineElement, PointElement, BarElement, LineController, BarController, LinearScale, CategoryScale, Tooltip, Filler } from 'chart.js'
 import { API_URL } from '../api'
 
-ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Tooltip, Filler)
+ChartJS.register(LineElement, PointElement, BarElement, LineController, BarController, LinearScale, CategoryScale, Tooltip, Filler)
 
 const REGIME = {
   up: { label: 'UPTREND', color: '#047857', bg: '#ecfdf5', icon: '▲' },
@@ -63,46 +63,104 @@ export function TrendStrip() {
   )
 }
 
-function TrendChart({ series }) {
-  if (!series?.length) return null
-  const labels = series.map(b => b.t.slice(11, 16))
-  const stUp = series.map(b => (b.st_dir === 1 ? b.st : null))
-  const stDn = series.map(b => (b.st_dir === -1 ? b.st : null))
+const DAY = d => new Date(d.slice(0, 10) + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+
+/** Candles with EMA 20 and Supertrend. 5m: today only; 15m: the last 3 sessions. */
+function TrendChart({ tf }) {
+  if (!tf?.series?.length) return <div className="tr-chart tr-empty">Waiting for candles</div>
+  const { series, live, name } = tf
+  let bars = series.map(b => ({ ...b }))
+  if (live && live.t.slice(0, 16) > bars[bars.length - 1].t.slice(0, 16)) bars.push({ ...live, ema20: null, st: null, st_dir: null, live: true })
+  const days = [...new Set(bars.map(b => b.t.slice(0, 10)))]
+  const keep = name === '5m' ? days.slice(-1) : days.slice(-3)
+  bars = bars.filter(b => keep.includes(b.t.slice(0, 10)))
+
+  const labels = bars.map((b, i) => (i === 0 || b.t.slice(0, 10) !== bars[i - 1].t.slice(0, 10) ? `${DAY(b.t)} ${b.t.slice(11, 16)}` : b.t.slice(11, 16)))
+  const up = bars.map(b => b.c >= b.o)
+  const col = i => (up[i] ? '#16a34a' : '#dc2626')
+  // Supertrend: one line per side, joined at the flip so it does not look broken
+  const stUp = bars.map(b => (b.st_dir === 1 ? b.st : null))
+  const stDn = bars.map(b => (b.st_dir === -1 ? b.st : null))
+  for (let i = 1; i < bars.length; i++) {
+    if (bars[i].st_dir && bars[i - 1].st_dir && bars[i].st_dir !== bars[i - 1].st_dir) {
+      if (bars[i].st_dir === 1) stUp[i - 1] = bars[i - 1].st
+      else stDn[i - 1] = bars[i - 1].st
+    }
+  }
   const data = {
     labels,
     datasets: [
-      { label: 'Close', data: series.map(b => b.c), borderColor: '#0f172a', borderWidth: 1.5, pointRadius: 0, tension: 0.2 },
-      { label: 'EMA 20', data: series.map(b => b.ema20), borderColor: '#f59e0b', borderWidth: 1.2, pointRadius: 0 },
-      { label: 'Supertrend ▲', data: stUp, borderColor: '#16a34a', borderWidth: 1.2, pointRadius: 0, spanGaps: false },
-      { label: 'Supertrend ▼', data: stDn, borderColor: '#dc2626', borderWidth: 1.2, pointRadius: 0, spanGaps: false },
+      { type: 'bar', label: 'Range', data: bars.map(b => [b.l, b.h]), backgroundColor: bars.map((_, i) => col(i)), barPercentage: 0.12, categoryPercentage: 1, grouped: false, order: 3 },
+      { type: 'bar', label: 'Body', data: bars.map(b => (Math.abs(b.c - b.o) < 0.5 ? [b.o - 0.5, b.o + 0.5] : [Math.min(b.o, b.c), Math.max(b.o, b.c)])),
+        backgroundColor: bars.map((b, i) => (b.live ? (up[i] ? '#86efac' : '#fca5a5') : col(i))), barPercentage: 0.7, categoryPercentage: 1, grouped: false, order: 2 },
+      { type: 'line', label: 'EMA 20', data: bars.map(b => b.ema20), borderColor: '#f59e0b', borderWidth: 1.4, pointRadius: 0, order: 1 },
+      { type: 'line', label: 'Supertrend ▲', data: stUp, borderColor: '#16a34a', borderWidth: 1.4, borderDash: [4, 3], pointRadius: 0, order: 1 },
+      { type: 'line', label: 'Supertrend ▼', data: stDn, borderColor: '#dc2626', borderWidth: 1.4, borderDash: [4, 3], pointRadius: 0, order: 1 },
     ],
   }
+  const vals = bars.flatMap(b => [b.l, b.h, b.ema20, b.st]).filter(v => v != null)
+  const lo = Math.min(...vals), hi = Math.max(...vals), pad = (hi - lo) * 0.06 || 10
   const options = {
     responsive: true, maintainAspectRatio: false, animation: false,
     interaction: { mode: 'index', intersect: false },
-    plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${n0(c.parsed.y)}` } } },
-    scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } }, grid: { display: false } }, y: { ticks: { font: { size: 9 } } } },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        filter: c => c.dataset.label !== 'Range',
+        callbacks: {
+          title: items => { const b = bars[items[0].dataIndex]; return `${DAY(b.t)} ${b.t.slice(11, 16)}${b.live ? ' (forming)' : ''}` },
+          label: c => {
+            const b = bars[c.dataIndex]
+            if (c.dataset.label === 'Body') return `O ${n0(b.o)}  H ${n0(b.h)}  L ${n0(b.l)}  C ${n0(b.c)}`
+            return c.parsed.y == null ? null : `${c.dataset.label}: ${n0(c.parsed.y)}`
+          },
+        },
+      },
+    },
+    scales: {
+      x: {
+        ticks: {
+          autoSkip: false, maxRotation: 0, font: { size: 9 },
+          // 15 min: the date at each session start; 5 min: every full hour
+          callback: (_, i) => {
+            const b = bars[i]
+            if (!b) return ''
+            const dayStart = i === 0 || b.t.slice(0, 10) !== bars[i - 1].t.slice(0, 10)
+            if (name === '15m') return dayStart ? DAY(b.t) : ''
+            return b.t.slice(14, 16) === '15' && Number(b.t.slice(11, 13)) % 2 === 1 ? b.t.slice(11, 16) : ''
+          },
+        },
+        grid: { color: (c) => (c.index > 0 && bars[c.index] && bars[c.index].t.slice(0, 10) !== bars[c.index - 1]?.t.slice(0, 10) ? '#cbd5e1' : 'transparent') },
+      },
+      y: { position: 'right', beginAtZero: false, min: Math.floor(lo - pad), max: Math.ceil(hi + pad), ticks: { font: { size: 9 }, callback: v => n0(v) }, grid: { color: '#f1f5f9' } },
+    },
   }
-  return <div className="tr-chart"><Line data={data} options={options} /></div>
+  return <div className="tr-chart"><Chart type="bar" data={data} options={options} /></div>
 }
 
 /** Mobile card: one index, with the 15 min chart */
 export default function TrendCard({ index }) {
   const d = useTrend(index, true)
-  const a = d?.timeframes?.['15m']
+  const [tf, setTf] = useState('5m')
+  const t = d?.timeframes?.[tf]
   return (
     <div className="tr-card">
       <div className="tr-head">
         <Badge regime={d?.regime} />
-        <span className="tr-src">15 min · {d?.source || '—'}</span>
+        <span className="tr-src">{d?.source === 'broker' ? 'Angel candles' : d?.source || '—'}</span>
       </div>
       <div className="tr-text">{d?.text || 'Waiting for candles'}</div>
       <div className="tr-tfs">
-        <TfLine name="15m" t={a} />
+        <TfLine name="15m" t={d?.timeframes?.['15m']} />
         <TfLine name="5m" t={d?.timeframes?.['5m']} />
       </div>
-      <TrendChart series={a?.series} />
-      <div className="tr-legend"><i style={{ background: '#0f172a' }} />Price <i style={{ background: '#f59e0b' }} />EMA 20 <i style={{ background: '#16a34a' }} />Supertrend</div>
+      <div className="tr-switch">
+        {[['5m', '5 min · today'], ['15m', '15 min · 3 days']].map(([k, l]) => (
+          <button key={k} className={tf === k ? 'on' : ''} onClick={() => setTf(k)}>{l}</button>
+        ))}
+      </div>
+      <TrendChart tf={t && { ...t, name: tf }} />
+      <div className="tr-legend"><i style={{ background: '#f59e0b' }} />EMA 20 <i style={{ background: '#16a34a' }} />Supertrend up <i style={{ background: '#dc2626' }} />down</div>
     </div>
   )
 }

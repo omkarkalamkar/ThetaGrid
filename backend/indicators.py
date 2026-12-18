@@ -116,6 +116,8 @@ def analyse(candles: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         "series": [{"t": closed[k]["t"], "o": closed[k]["o"], "h": closed[k]["h"], "l": closed[k]["l"], "c": closed[k]["c"],
                     "ema20": e20[k] and round(e20[k], 2), "st": st_line[k] and round(st_line[k], 2), "st_dir": st_dir[k]}
                    for k in range(max(0, len(closed) - 80), len(closed))],
+        # the candle still forming, so the chart is not one bar behind
+        "live": ({k: candles[-1][k] for k in ("t", "o", "h", "l", "c")} if len(candles) > len(closed) else None),
     }
 
 
@@ -240,6 +242,6 @@ class TrendEngine:
         if not r:
             return {"index": index, "regime": None, "text": "Waiting for candles", "timeframes": {}}
         out = {k: v for k, v in r.items() if k != "timeframes"}
-        out["timeframes"] = {k: ({kk: vv for kk, vv in v.items() if with_series or kk not in ("series", "prev", "prev2")} if v else None)
+        out["timeframes"] = {k: ({kk: vv for kk, vv in v.items() if with_series or kk not in ("series", "prev", "prev2", "live")} if v else None)
                              for k, v in r["timeframes"].items()}
         return out
