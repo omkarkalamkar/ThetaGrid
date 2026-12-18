@@ -1416,6 +1416,8 @@ body::before {
   .m-page > .m-fill { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
   .m-fill-body { flex: 1; min-height: 0; position: relative; }
   .m-scroll { overflow-y: auto; overscroll-behavior: contain; }
+  /* Pages taller than the screen (Levels: trend chart + key levels) scroll as a whole */
+  .m-page-scroll { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-bottom: 16px; }
   .m-page > .m-positions.m-fill { display: block; }
   .m-page-switch { display: flex; justify-content: center; }
   .m-page-switch .m-switch { width: 100%; }

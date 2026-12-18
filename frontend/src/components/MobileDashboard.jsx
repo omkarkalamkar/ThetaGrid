@@ -120,8 +120,8 @@ function Zoomable({ title, children }) {
   )
 }
 
-function Page({ children }) {
-  return <div className="m-page">{children}</div>
+function Page({ children, scroll = false }) {
+  return <div className={`m-page${scroll ? ' m-page-scroll' : ''}`}>{children}</div>
 }
 
 /**
@@ -138,7 +138,7 @@ export default function MobileDashboard({
   const idxData = marketData?.[idx.toLowerCase()]
 
   if (page === 'levels') return (
-    <Page>
+    <Page scroll>
       <Section title={`${idx} Trend · RSI / EMA / Supertrend`} right={<IndexSwitch value={idx} onChange={onSelectIndex} />}>
         <TrendCard index={idx} spot={marketData?.demo_mode ? null : idxData?.spot} />
       </Section>
