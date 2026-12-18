@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
 import './index.css'
 import TopBar from './components/TopBar'
 import SpotCard from './components/SpotCard'
@@ -13,8 +13,9 @@ import { API_URL, WS_URL } from './api'
 import SessionTag from './components/SessionTag'
 import MobileDashboard from './components/MobileDashboard'
 import EventsPanel from './components/EventsPanel'
-import PositionBuilder from './components/PositionBuilder'
-import AlgoPanel from './components/AlgoPanel'
+import { TrendStrip } from './components/TrendCard'
+const PositionBuilder = lazy(() => import('./components/PositionBuilder'))
+const AlgoPanel = lazy(() => import('./components/AlgoPanel'))
 import SecurityCodePrompt from './components/SecurityCodePrompt'
 import { expiryIndex } from './expiry'
 import { usePositionsFeed } from './components/Positions'
@@ -391,7 +392,7 @@ function App() {
               <span>Algo</span>
               <button className="pb-x" onClick={() => setShowAlgo(false)} aria-label="Close">×</button>
             </div>
-            <div className="al-modal-body"><AlgoPanel /></div>
+            <div className="al-modal-body"><Suspense fallback={<div className="lazy-wait">Loading…</div>}><AlgoPanel /></Suspense></div>
           </div>
         </div>
       )}
@@ -402,7 +403,7 @@ function App() {
               <span>Position Builder</span>
               <button className="pb-x" onClick={() => setShowBuilder(false)} aria-label="Close">×</button>
             </div>
-            <PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} />
+            <Suspense fallback={<div className="lazy-wait">Loading…</div>}><PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} /></Suspense>
           </div>
         </div>
       )}
@@ -423,6 +424,9 @@ function App() {
           {/* ── ROW 2: Key Levels thin strip ── */}
           <div className="card fade-in" style={{ flexShrink: 0, padding: '4px 10px' }}>
             <KeyLevels niftyData={marketData?.nifty} sensexData={marketData?.sensex} />
+          </div>
+          <div className="card fade-in" style={{ flexShrink: 0, padding: '4px 10px' }}>
+            <TrendStrip />
           </div>
 
           {/* ── ROW 3: Main 3-column grid (fills remaining height) ── */}
@@ -535,8 +539,8 @@ function App() {
           <MobileDashboard
             page={mobileView}
             eventsPanel={<EventsPanel />}
-            algo={mobileView === 'algo' ? <AlgoPanel /> : null}
-            builder={mobileView === 'build' ? <PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} /> : null}
+            algo={mobileView === 'algo' ? <Suspense fallback={<div className="lazy-wait">Loading…</div>}><AlgoPanel /></Suspense> : null}
+            builder={mobileView === 'build' ? <Suspense fallback={<div className="lazy-wait">Loading…</div>}><PositionBuilder defaultIndex={defaultIndex} isConfigured={isConfigured} adminRequired={adminRequired} onLoginClick={() => setShowLoginModal(true)} /></Suspense> : null}
             marketData={marketData}
             straddleHistory={straddleHistory}
             pcrHistory={pcrHistory}

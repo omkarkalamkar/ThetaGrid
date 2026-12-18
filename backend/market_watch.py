@@ -190,3 +190,53 @@ class MarketWatch:
                         "body": f"OI down {drop:.0f}% in {WALL_WINDOW_MIN} min, spot {spot:,.0f} is {abs(strike - spot):,.0f} pts away. "
                                 f"{'Upside' if above else 'Downside'} breakout risk is rising: check your {typ} shorts."})
         return out
+
+
+# ---------- 5. trend alerts (indicators.py, 15 min candles) ----------
+RSI_HIGH, RSI_LOW = 75, 25
+RSI_COOLDOWN_S = 60 * 60
+
+
+class TrendAlerts:
+    def __init__(self):
+        self.seen_bar: Dict[str, str] = {}
+        self.rsi_last: Dict[str, float] = {}
+
+    def check(self, now: datetime, index: str, res: Dict[str, Any], short_types: set) -> List[Dict]:
+        a = (res.get("timeframes") or {}).get("15m")
+        if not a or not ("09:30" <= _hm(now) < "15:20") or not a.get("prev"):
+            return []
+        out: List[Dict] = []
+        bar = a["t"]
+        price = a["price"]
+        if bar[:10] == now.date().isoformat() and self.seen_bar.get(index) != bar:
+            first = index not in self.seen_bar  # after a restart, don't alert on an old bar
+            self.seen_bar[index] = bar
+            p, p2 = a["prev"], a.get("prev2")
+            if not first and p.get("st_dir") and a.get("st_dir") and p["st_dir"] != a["st_dir"]:
+                up = a["st_dir"] == 1
+                out.append({"kind": "trend", "key": f"st-{index}-{bar}", "urgent": True,
+                            "title": f"{index} Supertrend turned {'UP ▲' if up else 'DOWN ▼'} (15 min)",
+                            "body": f"Close {a['close']:,.0f}, Supertrend {a['st']:,.0f}, RSI {a['rsi']}. "
+                                    f"{'Short calls' if up else 'Short puts'} are now against the trend."})
+            e = a.get("ema20")
+            if not first and e and p.get("ema20") and p2 and p2.get("ema20"):
+                side = lambda c, m: 1 if c > m else -1
+                now_s, prev_s, prev2_s = side(a["close"], e), side(p["close"], p["ema20"]), side(p2["close"], p2["ema20"])
+                if now_s == prev_s != prev2_s:  # two closes held on the new side
+                    up = now_s == 1
+                    out.append({"kind": "trend", "key": f"ema-{index}-{bar}", "urgent": False,
+                                "title": f"{index} held {'above' if up else 'below'} EMA 20 (15 min)",
+                                "body": f"Two closes {'above' if up else 'below'} {e:,.0f}: the range may be breaking "
+                                        f"{'up' if up else 'down'}. Check your {'CE' if up else 'PE'} shorts."})
+        r = a.get("rsi")
+        if r is not None:
+            hot = "CE" if r >= RSI_HIGH else "PE" if r <= RSI_LOW else None
+            key = f"{index}-{hot}"
+            if hot and hot in short_types and now.timestamp() - self.rsi_last.get(key, 0) > RSI_COOLDOWN_S:
+                self.rsi_last[key] = now.timestamp()
+                out.append({"kind": "trend", "key": f"rsi-{key}", "urgent": True,
+                            "title": f"{index} RSI {r:.0f} ({'overbought' if hot == 'CE' else 'oversold'}) vs your short {hot}",
+                            "body": f"Price {price:,.0f} is moving hard {'up' if hot == 'CE' else 'down'} against your "
+                                    f"short {hot}s. Review the stop-loss or hedge."})
+        return out

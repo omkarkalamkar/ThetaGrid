@@ -248,14 +248,14 @@ def overnight_risks(now: datetime, upcoming: List[Dict[str, Any]]) -> List[str]:
 
 
 # ---------- Conviction ----------
-WEIGHTS = {"pcr": 0.30, "pcr_trend": 0.15, "buildup": 0.25, "price": 0.15, "closing": 0.15}
+WEIGHTS = {"pcr": 0.30, "pcr_trend": 0.15, "buildup": 0.25, "price": 0.15, "closing": 0.15, "trend": 0.20}
 SIZE_STEPS = [1.0, 0.75, 0.5]
 
 
 def conviction(pcr: Optional[float], pcr_delta: Optional[float], bull_share: Optional[float],
                change_pct: Optional[float], closing: Optional[Dict[str, Any]],
                pcr_bias: str, overnight: List[str], vol: Optional[Dict[str, Any]],
-               bands: Tuple[float, float]) -> Dict[str, Any]:
+               bands: Tuple[float, float], trend: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     Direction score in [-1, 1] from the available signals (weights re-normalised over
     the ones present), then a size and a recommended setup for the PCR-based bias.
@@ -280,6 +280,9 @@ def conviction(pcr: Optional[float], pcr_delta: Optional[float], bull_share: Opt
         sign = 1 if closing["signal"] == "bullish" else -1
         add("closing", "Closing writers", f"{closing['signal']} ({closing['strength']})",
             sign * (1.0 if closing["strength"] == "strong" else 0.6))
+
+    if trend and trend.get("score") is not None:
+        add("trend", "Trend (ST/EMA/RSI)", trend.get("regime") or "", clamp(trend["score"] / 0.7))
 
     wsum = sum(WEIGHTS[s["key"]] for s in signals)
     score = sum(WEIGHTS[s["key"]] * s["score"] for s in signals) / wsum if wsum else 0.0

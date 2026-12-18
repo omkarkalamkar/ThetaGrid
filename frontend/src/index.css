@@ -1782,3 +1782,22 @@ body::before {
 .sc-dev { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #475569; flex-wrap: wrap; }
 .sc-dev b.ok { color: #059669; }
 .sc-dev button { border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer; }
+
+/* Trend (RSI / EMA / Supertrend) */
+.tr-strip { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: #475569; }
+.tr-strip-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tr-name { font-weight: 800; color: #0f172a; }
+.tr-badge { font-weight: 800; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; letter-spacing: .3px; }
+.tr-badge.sm { font-size: 10.5px; padding: 1px 6px; }
+.tr-tf { display: inline-flex; gap: 6px; align-items: center; }
+.tr-tf > b:first-child { color: #94a3b8; font-weight: 700; }
+.tr-card { display: flex; flex-direction: column; gap: 6px; }
+.tr-head { display: flex; justify-content: space-between; align-items: center; }
+.tr-src { font-size: 10.5px; color: #94a3b8; }
+.tr-text { font-size: 12.5px; color: #334155; line-height: 1.35; }
+.tr-tfs { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: #475569; }
+.tr-chart { height: 150px; }
+.tr-legend { display: flex; gap: 10px; align-items: center; font-size: 10.5px; color: #64748b; }
+.tr-legend i { display: inline-block; width: 10px; height: 2px; margin-right: 3px; vertical-align: middle; }
+
+.lazy-wait { padding: 24px; text-align: center; color: #94a3b8; font-size: 13px; }

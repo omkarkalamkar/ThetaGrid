@@ -13,14 +13,18 @@ self.addEventListener('push', (event) => {
     requireInteraction: !!d.urgent,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    vibrate: d.silent ? [] : d.urgent ? [200, 100, 200, 100, 200] : [150],
-    data: { url: '/' },
+    vibrate: d.silent ? [] : d.kind === 'gap' ? [600, 200, 600, 200, 600, 200, 600, 200, 600] : d.urgent ? [200, 100, 200, 100, 200] : [150],
+    data: { url: '/', tag: d.tag },
   }))
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   event.waitUntil((async () => {
+    // Tapping the gap alarm stops its repeats
+    if (event.notification.data?.tag === 'gap-alarm') {
+      try { await fetch('/api/alarm/ack', { method: 'POST' }) } catch { /* offline: it stops after 5 */ }
+    }
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
     for (const c of all) {
       if ('focus' in c) return c.focus()

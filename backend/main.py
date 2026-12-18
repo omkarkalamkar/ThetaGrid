@@ -31,6 +31,7 @@ import ai_review
 import algo
 import alarm
 import market_watch
+import indicators
 import doctor
 import insights
 import push
@@ -675,6 +676,10 @@ async def broadcast_loop():
                     data[index.lower()] = build_index_snapshot(index)
 
                 track_closing(data, now)
+                if in_history_window(now):
+                    for index in INDEX_CONFIG:
+                        if data[index.lower()].get("_live_spot"):
+                            trend_engine.tick(index, now, data[index.lower()]["spot"])
 
                 vix_prev = live_engine.prev_close.get(VIX_TOKEN) or market_state["vix"].get("prev_close")
                 vix = live_engine.live_prices.get(VIX_TOKEN)
@@ -810,7 +815,7 @@ async def lifespan(app: FastAPI):
 
     tasks = [asyncio.create_task(broadcast_loop()), asyncio.create_task(scrape_gift_nifty()),
              asyncio.create_task(events.refresh_loop()), asyncio.create_task(guard_loop()),
-             asyncio.create_task(algo_loop()), asyncio.create_task(watch_loop())]
+             asyncio.create_task(algo_loop()), asyncio.create_task(watch_loop()), asyncio.create_task(trend_loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -1265,7 +1270,7 @@ async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depe
         snap.get("pcr"), insights.pcr_change(pcr_history.get(index, [])),
         buildup["bull_share"] if buildup.get("flow_total") else None,
         snap.get("change"), closing, auto_bias, overnight, vol,
-        (trade.PCR_BEARISH, trade.PCR_BULLISH))
+        (trade.PCR_BEARISH, trade.PCR_BULLISH), trend_engine.result.get(index))
     walls = {t: insights.oi_wall(chain, t, spot) for t in ("PE", "CE")} if spot else {}
     insight.update(vol=vol, closing=closing, overnight=overnight, walls=walls)
 
@@ -1879,6 +1884,53 @@ async def watch_loop():
             _watch_send(notes)
         except Exception as e:
             logger.warning(f"Watch loop: {e}")
+
+
+# ---------- Trend: candles + EMA / RSI / Supertrend (indicators.py) ----------
+trend_engine = indicators.TrendEngine()
+trend_alerts = market_watch.TrendAlerts()
+TREND_API_EVERY = 300  # seconds between historical-candle refreshes in market hours
+
+
+def _short_types(index: str) -> set:
+    out = set()
+    for p in _positions_cache or []:
+        sym = str(p.get("tradingsymbol") or "")
+        try:
+            qty = int(p.get("netqty") or 0)
+        except (TypeError, ValueError):
+            continue
+        if qty < 0 and sym.startswith(index) and sym[-2:] in ("CE", "PE"):
+            out.add(sym[-2:])
+    return out
+
+
+async def trend_loop():
+    """Every minute: refresh candles (broker API every 5 min, live ticks between) and trend alerts."""
+    loop = asyncio.get_event_loop()
+    while True:
+        try:
+            now = now_ist()
+            live = smart_client.authenticated and smart_client.smart_api
+            market = is_trading_day(now) and (9, 15) <= _hm(now) <= (15, 35)
+            for index, cfg in INDEX_CONFIG.items():
+                due = now.timestamp() - trend_engine.api_at.get(index, 0) > (TREND_API_EVERY if market else 6 * 3600)
+                if live and due:
+                    await loop.run_in_executor(None, trend_engine.fetch_history, smart_client.smart_api, index,
+                                               cfg["token"], now, logger.warning)
+                res = trend_engine.update(index, now)
+                if market and live and not market_state.get("demo_mode"):
+                    _watch_send(trend_alerts.check(now, index, res, _short_types(index)))
+            if market:
+                await loop.run_in_executor(None, trend_engine.save)
+        except Exception as e:
+            logger.warning(f"Trend loop: {e}")
+        await asyncio.sleep(60 - now_ist().second % 60 + 2)  # just after each minute closes
+
+
+@app.get("/api/trend/{index}")
+async def get_trend(index: str, series: bool = False):
+    return trend_engine.public(_check_index(index), series)
 
 
 @app.post("/api/alarm/ack")

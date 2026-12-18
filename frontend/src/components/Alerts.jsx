@@ -41,7 +41,7 @@ export const TONE = {
   info: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe', icon: '●' },
 }
 
-const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true, pnl: true, doctor: true, pnllive: false, algo: true }
+const DEFAULT_PREFS = { enabled: true, sound: true, desktop: false, pcr: true, straddle: true, level: true, closing: true, pnl: true, doctor: true, pnllive: false, algo: true, daily: true, gap: true, event: true, writers: true, trend: true }
 
 export function loadPrefs() {
   try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') } } catch { return DEFAULT_PREFS }
@@ -219,6 +219,11 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
               <Toggle label="Closing writers tip (15:25)" checked={prefs.closing} onChange={set('closing')} disabled={!prefs.enabled} />
               <Toggle label="P&L target / stop-loss hit (phone)" checked={prefs.pnl} onChange={set('pnl')} disabled={!prefs.enabled} />
               <Toggle label="Position needs action / ready to book (phone)" checked={prefs.doctor} onChange={set('doctor')} disabled={!prefs.enabled} />
+              <Toggle label="15:20 daily review reminder (phone)" checked={prefs.daily} onChange={set('daily')} disabled={!prefs.enabled} />
+              <Toggle label="GIFT Nifty gap alarm 8:45–9:07 (phone)" checked={prefs.gap} onChange={set('gap')} disabled={!prefs.enabled} />
+              <Toggle label="Big event in 30 min: RBI, CPI, FOMC… (phone)" checked={prefs.event} onChange={set('event')} disabled={!prefs.enabled} />
+              <Toggle label="Writers leaving the OI wall (phone)" checked={prefs.writers} onChange={set('writers')} disabled={!prefs.enabled} />
+              <Toggle label="Trend: Supertrend flip, EMA break, RSI vs your shorts (phone)" checked={prefs.trend} onChange={set('trend')} disabled={!prefs.enabled} />
               <Toggle label="Algo entries, adjustments and exits (phone)" checked={prefs.algo} onChange={set('algo')} disabled={!prefs.enabled} />
               <Toggle label="Live P&L on lock screen · every 5 min (phone)" checked={prefs.pnllive} onChange={set('pnllive')} disabled={!prefs.enabled} />
             </div>

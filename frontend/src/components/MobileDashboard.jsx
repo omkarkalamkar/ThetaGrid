@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import TrendCard from './TrendCard'
 import StraddleChart from './StraddleChart'
 import PCRChart, { PCRHeader } from './PCRChart'
 import OIBuildupPanel from './OIBuildupPanel'
@@ -138,6 +139,9 @@ export default function MobileDashboard({
 
   if (page === 'levels') return (
     <Page>
+      <Section title={`${idx} Trend · RSI / EMA / Supertrend`} right={<IndexSwitch value={idx} onChange={onSelectIndex} />}>
+        <TrendCard index={idx} />
+      </Section>
       <Section title="Key Levels">
         <LevelsTable n={n} s={s} />
       </Section>
