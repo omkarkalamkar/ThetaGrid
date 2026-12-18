@@ -162,7 +162,7 @@ class TrendEngine:
         self.lock = threading.Lock()
         self.ticks: Dict[str, List[Dict[str, Any]]] = {"NIFTY": [], "SENSEX": []}  # 1-min bars from the feed
         self.api: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}  # index -> tf -> candles
-        self.api_at: Dict[str, float] = {}
+        self.fetched: Dict[Any, float] = {}  # (index, tf) -> last successful candle call
         self.result: Dict[str, Dict[str, Any]] = {}
         try:
             with open(path) as f:
@@ -194,28 +194,32 @@ class TrendEngine:
             f.write(data)
         os.replace(tmp, self.path)
 
-    def fetch_history(self, smart_api, index: str, token: str, now: datetime, log=None):
-        """Blocking: 5 and 15 min candles from Angel's historical API."""
+    def fetch_one(self, smart_api, tokens: Dict[str, str], now: datetime, refresh_s: float, log=None) -> bool:
+        """
+        Blocking: one candle call at most (Angel rate-limits these together with every other call):
+        the stalest index/timeframe older than refresh_s. Live ticks fill in after its last bar.
+        """
+        due = [(self.fetched.get((ix, tf), 0), ix, tf) for ix in tokens for tf in TIMEFRAMES
+               if now.timestamp() - self.fetched.get((ix, tf), 0) > refresh_s]
+        if not due:
+            return False
+        _, index, tf = min(due)
         frm = (now - timedelta(days=HISTORY_DAYS)).strftime("%Y-%m-%d 09:15")
-        to = now.strftime("%Y-%m-%d %H:%M")
-        got = dict(self.api.get(index) or {})
-        ok = 0
-        for tf, (interval, _) in TIMEFRAMES.items():
-            time.sleep(1.5)  # Angel allows only a few candle calls per second
-            try:
-                resp = smart_api.getCandleData({"exchange": EXCHANGE[index], "symboltoken": token,
-                                                "interval": interval, "fromdate": frm, "todate": to})
-                rows = (resp or {}).get("data") or []
-                got[tf] = [{"t": r[0][:19], "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4])}
-                           for r in rows if r and len(r) >= 5]
-                ok += 1 if rows else 0
-            except Exception as e:
-                if log:
-                    log(f"Candles {index} {tf}: {e}")
-        if any(got.values()):
-            self.api[index] = got
-        # all fetched: next refresh in 5 min; something failed: try again in about a minute
-        self.api_at[index] = now.timestamp() if ok == len(TIMEFRAMES) else now.timestamp() - 240
+        try:
+            resp = smart_api.getCandleData({"exchange": EXCHANGE[index], "symboltoken": tokens[index],
+                                            "interval": TIMEFRAMES[tf][0], "fromdate": frm,
+                                            "todate": now.strftime("%Y-%m-%d %H:%M")})
+            rows = (resp or {}).get("data") or []
+        except Exception as e:
+            if log:
+                log(f"Candles {index} {tf}: {e}")
+            return False  # try the same one again next minute
+        if rows:
+            self.api.setdefault(index, {})[tf] = [
+                {"t": r[0][:19], "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4])}
+                for r in rows if r and len(r) >= 5]
+        self.fetched[(index, tf)] = now.timestamp()
+        return True
 
     def candles(self, index: str, tf: str, now: datetime) -> List[Dict[str, Any]]:
         minutes = TIMEFRAMES[tf][1]

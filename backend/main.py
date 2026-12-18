@@ -1940,7 +1940,7 @@ async def watch_loop():
 # ---------- Trend: candles + EMA / RSI / Supertrend (indicators.py) ----------
 trend_engine = indicators.TrendEngine()
 trend_alerts = market_watch.TrendAlerts()
-TREND_API_EVERY = 300  # seconds between historical-candle refreshes in market hours
+TREND_API_EVERY = 900  # each index/timeframe re-read from the broker every 15 min; live ticks in between
 
 
 def _short_types(index: str) -> set:
@@ -1957,18 +1957,18 @@ def _short_types(index: str) -> set:
 
 
 async def trend_loop():
-    """Every minute: refresh candles (broker API every 5 min, live ticks between) and trend alerts."""
+    """Every minute: refresh candles (one broker candle call a minute, each set every 15 min; live ticks between) and trend alerts."""
     loop = asyncio.get_event_loop()
     while True:
         try:
             now = now_ist()
             live = smart_client.authenticated and smart_client.smart_api
             market = is_trading_day(now) and (9, 15) <= _hm(now) <= (15, 35)
-            for index, cfg in INDEX_CONFIG.items():
-                due = now.timestamp() - trend_engine.api_at.get(index, 0) > (TREND_API_EVERY if market else 6 * 3600)
-                if live and due:
-                    await loop.run_in_executor(None, trend_engine.fetch_history, smart_client.smart_api, index,
-                                               cfg["token"], now, logger.warning)
+            if live:
+                await loop.run_in_executor(None, trend_engine.fetch_one, smart_client.smart_api,
+                                           {ix: c["token"] for ix, c in INDEX_CONFIG.items()}, now,
+                                           TREND_API_EVERY if market else 6 * 3600, logger.warning)
+            for index in INDEX_CONFIG:
                 res = trend_engine.update(index, now)
                 if market and live and not market_state.get("demo_mode"):
                     _watch_send(trend_alerts.check(now, index, res, _short_types(index)))
