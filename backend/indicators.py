@@ -8,6 +8,7 @@ The point for a seller: is today a range day (good for selling both sides) or a 
 import json
 import os
 import threading
+import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -195,20 +196,24 @@ class TrendEngine:
         """Blocking: 5 and 15 min candles from Angel's historical API."""
         frm = (now - timedelta(days=HISTORY_DAYS)).strftime("%Y-%m-%d 09:15")
         to = now.strftime("%Y-%m-%d %H:%M")
-        got = {}
+        got = dict(self.api.get(index) or {})
+        ok = 0
         for tf, (interval, _) in TIMEFRAMES.items():
+            time.sleep(1.5)  # Angel allows only a few candle calls per second
             try:
                 resp = smart_api.getCandleData({"exchange": EXCHANGE[index], "symboltoken": token,
                                                 "interval": interval, "fromdate": frm, "todate": to})
                 rows = (resp or {}).get("data") or []
                 got[tf] = [{"t": r[0][:19], "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4])}
                            for r in rows if r and len(r) >= 5]
+                ok += 1 if rows else 0
             except Exception as e:
                 if log:
                     log(f"Candles {index} {tf}: {e}")
         if any(got.values()):
             self.api[index] = got
-            self.api_at[index] = now.timestamp()
+        # all fetched: next refresh in 5 min; something failed: try again in about a minute
+        self.api_at[index] = now.timestamp() if ok == len(TIMEFRAMES) else now.timestamp() - 240
 
     def candles(self, index: str, tf: str, now: datetime) -> List[Dict[str, Any]]:
         minutes = TIMEFRAMES[tf][1]
