@@ -140,7 +140,7 @@ export default function MobileDashboard({
   if (page === 'levels') return (
     <Page>
       <Section title={`${idx} Trend · RSI / EMA / Supertrend`} right={<IndexSwitch value={idx} onChange={onSelectIndex} />}>
-        <TrendCard index={idx} />
+        <TrendCard index={idx} spot={marketData?.demo_mode ? null : idxData?.spot} />
       </Section>
       <Section title="Key Levels">
         <LevelsTable n={n} s={s} />

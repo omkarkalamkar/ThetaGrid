@@ -16,10 +16,12 @@ export function useTrend(index, series = false) {
   const [data, setData] = useState(null)
   useEffect(() => {
     let live = true
+    setData(null)
     const load = () => fetch(`${API_URL}/trend/${index}${series ? '?series=true' : ''}`)
       .then(r => r.json()).then(d => live && setData(d)).catch(() => {})
     load()
-    const id = setInterval(load, 60000)
+    // the chart's forming candle moves every second from the live feed; this brings closed bars and indicators
+    const id = setInterval(load, series ? 15000 : 30000)
     return () => { live = false; clearInterval(id) }
   }, [index, series])
   return data
@@ -66,11 +68,31 @@ export function TrendStrip() {
 const DAY = d => new Date(d.slice(0, 10) + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
 
 /** Candles with EMA 20 and Supertrend. 5m: today only; 15m: the last 3 sessions. */
-function TrendChart({ tf }) {
+// Start of the bar (IST, aligned to 09:15) that contains now, as 'YYYY-MM-DDTHH:MM:00'; null outside 09:15-15:30
+function currentBar(minutes) {
+  const ist = new Date(Date.now() + 5.5 * 3600e3)
+  const m = ist.getUTCHours() * 60 + ist.getUTCMinutes()
+  const day = ist.getUTCDay()
+  if (day === 0 || day === 6 || m < 555 || m >= 930) return null
+  const start = Math.floor((m - 555) / minutes) * minutes + 555
+  return `${ist.toISOString().slice(0, 10)}T${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}:00`
+}
+
+function TrendChart({ tf, spot }) {
   if (!tf?.series?.length) return <div className="tr-chart tr-empty">Waiting for candles</div>
   const { series, live, name } = tf
   let bars = series.map(b => ({ ...b }))
   if (live && live.t.slice(0, 16) > bars[bars.length - 1].t.slice(0, 16)) bars.push({ ...live, ema20: null, st: null, st_dir: null, live: true })
+  // Move the forming candle with every live tick, and open the next one on time
+  const cur = spot ? currentBar(name === '5m' ? 5 : 15) : null
+  if (cur) {
+    const last = bars[bars.length - 1]
+    if (last.t.slice(0, 16) === cur.slice(0, 16)) {
+      bars[bars.length - 1] = { ...last, h: Math.max(last.h, spot), l: Math.min(last.l, spot), c: spot, live: true }
+    } else if (cur > last.t) {
+      bars.push({ t: cur, o: last.c, h: Math.max(last.c, spot), l: Math.min(last.c, spot), c: spot, ema20: null, st: null, st_dir: null, live: true })
+    }
+  }
   const days = [...new Set(bars.map(b => b.t.slice(0, 10)))]
   const keep = name === '5m' ? days.slice(-1) : days.slice(-3)
   bars = bars.filter(b => keep.includes(b.t.slice(0, 10)))
@@ -139,7 +161,7 @@ function TrendChart({ tf }) {
 }
 
 /** Mobile card: one index, with the 15 min chart */
-export default function TrendCard({ index }) {
+export default function TrendCard({ index, spot }) {
   const d = useTrend(index, true)
   const [tf, setTf] = useState('5m')
   const t = d?.timeframes?.[tf]
@@ -159,7 +181,7 @@ export default function TrendCard({ index }) {
           <button key={k} className={tf === k ? 'on' : ''} onClick={() => setTf(k)}>{l}</button>
         ))}
       </div>
-      <TrendChart tf={t && { ...t, name: tf }} />
+      <TrendChart tf={t && { ...t, name: tf }} spot={spot} />
       <div className="tr-legend"><i style={{ background: '#f59e0b' }} />EMA 20 <i style={{ background: '#16a34a' }} />Supertrend up <i style={{ background: '#dc2626' }} />down</div>
     </div>
   )

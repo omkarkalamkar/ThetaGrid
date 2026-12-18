@@ -1981,7 +1981,12 @@ async def trend_loop():
 
 @app.get("/api/trend/{index}")
 async def get_trend(index: str, series: bool = False):
-    return trend_engine.public(_check_index(index), series)
+    index = _check_index(index)
+    r = trend_engine.result.get(index)
+    now = now_ist()
+    if not r or (now - datetime.fromisoformat(r["updated"])).total_seconds() > 5:
+        trend_engine.update(index, now)
+    return trend_engine.public(index, series)
 
 
 @app.post("/api/alarm/ack")
