@@ -1976,7 +1976,8 @@ async def trend_loop():
                 await loop.run_in_executor(None, trend_engine.save)
         except Exception as e:
             logger.warning(f"Trend loop: {e}")
-        await asyncio.sleep(60 - now_ist().second % 60 + 2)  # just after each minute closes
+        # mid-minute: away from the minute-boundary calls (positions, P&L curve) that share Angel's rate limit
+        await asyncio.sleep((30 - now_ist().second) % 60 or 60)
 
 
 @app.get("/api/trend/{index}")

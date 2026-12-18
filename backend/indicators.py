@@ -205,15 +205,19 @@ class TrendEngine:
             return False
         _, index, tf = min(due)
         frm = (now - timedelta(days=HISTORY_DAYS)).strftime("%Y-%m-%d 09:15")
-        try:
-            resp = smart_api.getCandleData({"exchange": EXCHANGE[index], "symboltoken": tokens[index],
-                                            "interval": TIMEFRAMES[tf][0], "fromdate": frm,
-                                            "todate": now.strftime("%Y-%m-%d %H:%M")})
-            rows = (resp or {}).get("data") or []
-        except Exception as e:
-            if log:
-                log(f"Candles {index} {tf}: {e}")
-            return False  # try the same one again next minute
+        req = {"exchange": EXCHANGE[index], "symboltoken": tokens[index], "interval": TIMEFRAMES[tf][0],
+               "fromdate": frm, "todate": now.strftime("%Y-%m-%d %H:%M")}
+        rows = None
+        for attempt in range(3):
+            try:
+                rows = (smart_api.getCandleData(req) or {}).get("data") or []
+                break
+            except Exception as e:  # mostly "exceeding access rate": the limit is shared with other calls
+                if attempt == 2:
+                    if log:
+                        log(f"Candles {index} {tf}: {e}")
+                    return False  # try again next minute
+                time.sleep(2 + attempt * 2)
         if rows:
             self.api.setdefault(index, {})[tf] = [
                 {"t": r[0][:19], "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4])}
