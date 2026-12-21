@@ -14,7 +14,7 @@ self.addEventListener('push', (event) => {
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     vibrate: d.silent ? [] : d.kind === 'gap' ? [600, 200, 600, 200, 600, 200, 600, 200, 600] : d.urgent ? [200, 100, 200, 100, 200] : [150],
-    data: { url: '/', tag: d.tag },
+    data: { url: '/app/', tag: d.tag },
   }))
 })
 
@@ -29,6 +29,6 @@ self.addEventListener('notificationclick', (event) => {
     for (const c of all) {
       if ('focus' in c) return c.focus()
     }
-    return self.clients.openWindow('/')
+    return self.clients.openWindow('/app/')
   })())
 })

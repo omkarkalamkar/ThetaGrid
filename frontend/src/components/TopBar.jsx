@@ -41,7 +41,20 @@ const STATUS_STYLE = {
   closed: { color: '#475569', bg: 'rgba(100,116,139,0.10)', border: 'rgba(100,116,139,0.30)', dot: '#94a3b8' },
 }
 
-export default function TopBar({ connected, isDemo, alertProps, onBuild, onAlgo }) {
+function AccountChip({ user }) {
+  if (!user) return null
+  const initial = (user.name || user.email || '?').trim()[0].toUpperCase()
+  const plan = user.owner ? 'Owner' : user.tier === 'pro' ? 'Pro' : 'Basic'
+  const warn = !user.owner && user.days_left != null && user.days_left <= 5
+  return (
+    <a className={`acct-chip${warn ? ' warn' : ''}`} href="/#account" title={user.owner ? 'Owner account' : `${plan} · ${user.days_left} days left`}>
+      <span className="acct-av">{initial}</span>
+      <span className="acct-plan">{plan}{warn ? ` · ${user.days_left}d` : ''}</span>
+    </a>
+  )
+}
+
+export default function TopBar({ connected, isDemo, alertProps, onBuild, onAlgo, user }) {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
@@ -97,6 +110,7 @@ export default function TopBar({ connected, isDemo, alertProps, onBuild, onAlgo 
         {onAlgo && <button className="topbar-build" onClick={onAlgo} title="Paper algo">Algo</button>}
         {onBuild && <button className="topbar-build" onClick={onBuild} title="Build a position">+ Build</button>}
         {alertProps && <AlertBell {...alertProps} />}
+        <AccountChip user={user} />
       </div>
     </header>
   )

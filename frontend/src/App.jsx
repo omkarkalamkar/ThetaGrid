@@ -9,7 +9,9 @@ import Positions from './components/Positions'
 import PCRChart, { PCRHeader } from './components/PCRChart'
 import OIBuildupPanel from './components/OIBuildupPanel'
 import BrokerLoginModal from './components/BrokerLoginModal'
-import { API_URL, WS_URL } from './api'
+import { API_URL } from './api'
+import { wsUrl } from './session'
+import MemberPanel from './components/MemberPanel'
 import SessionTag from './components/SessionTag'
 import MobileDashboard from './components/MobileDashboard'
 import EventsPanel from './components/EventsPanel'
@@ -36,7 +38,8 @@ const MOBILE_NAV = [
   { id: 'events', label: 'Events', icon: <><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></> },
 ]
 
-function App() {
+function App({ user }) {
+  const owner = !!user?.owner
   const [marketData, setMarketData] = useState(null)
   const [liveLtp, setLiveLtp] = useState({}) // token -> LTP from the fast tick, for live position P&L
   const [straddleHistory, setStraddleHistory] = useState({ NIFTY: [], SENSEX: [] })
@@ -68,7 +71,7 @@ function App() {
   const [alertLog, setAlertLog] = useState(loadLog)
   const [toasts, setToasts] = useState([])
   const defaultIndex = expiryIndex(marketData)
-  const positionsFeed = usePositionsFeed({ isConfigured, adminRequired, liveLtp })
+  const positionsFeed = usePositionsFeed({ isConfigured: owner && isConfigured, adminRequired, liveLtp })
   useEffect(() => { if (!userPickedIndex.current) setSelectedIndexRaw(defaultIndex) }, [defaultIndex])
   const [unreadAlerts, setUnreadAlerts] = useState(0)
   const updateAlertPrefs = useCallback((p) => {
@@ -118,7 +121,7 @@ function App() {
   const connectWebSocket = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return
 
-    const ws = new WebSocket(WS_URL)
+    const ws = new WebSocket(wsUrl())
 
     ws.onopen = () => {
       lastMessageAt.current = Date.now()
@@ -373,7 +376,8 @@ function App() {
         connected={connected}
         isDemo={isDemo}
         onBuild={() => setShowBuilder(true)}
-        onAlgo={() => setShowAlgo(true)}
+        onAlgo={owner ? () => setShowAlgo(true) : null}
+        user={user}
         alertProps={{
           alerts: alertLog,
           unread: unreadAlerts,
@@ -381,6 +385,7 @@ function App() {
           onPrefsChange: updateAlertPrefs,
           onOpen: () => { setUnreadAlerts(0); setToasts([]) },
           onClear: () => { setAlertLog([]); saveLog([]); setUnreadAlerts(0) },
+          owner,
         }}
       />
       <AlertToasts toasts={toasts} onDismiss={dismissToast} />
@@ -521,14 +526,14 @@ function App() {
 
             {/* Col 3: Positions Panel */}
             <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
-              <Positions 
+              {!owner ? <MemberPanel user={user} chain={optionChain[selectedIndex]} atmStrike={idxData?.atm_strike} index={selectedIndex} onSelectIndex={setSelectedIndex} /> : <Positions 
                 isConfigured={isConfigured} 
                 onLoginClick={() => setShowLoginModal(true)} 
                 onLoggedOut={refreshStatus}
                 adminRequired={adminRequired}
                 feed={positionsFeed}
                 spots={{ NIFTY: marketData?.nifty?.spot, SENSEX: marketData?.sensex?.spot }}
-              />
+              />}
             </div>
 
           </div>
@@ -555,12 +560,13 @@ function App() {
               adminRequired,
               feed: positionsFeed,
               spots: { NIFTY: marketData?.nifty?.spot, SENSEX: marketData?.sensex?.spot },
+              member: owner ? null : <MemberPanel user={user} chain={optionChain[selectedIndex]} atmStrike={idxData?.atm_strike} index={selectedIndex} onSelectIndex={setSelectedIndex} />,
             }}
           />
         </div>
 
         <nav className="mobile-nav">
-          {MOBILE_NAV.map(item => (
+          {MOBILE_NAV.filter(item => owner || item.id !== 'algo').map(item => (
             <button
               key={item.id}
               className={`mobile-nav-btn ${mobileView === item.id ? 'active' : ''}`}

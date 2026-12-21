@@ -223,7 +223,7 @@ export default function MobileDashboard({
         <Tick label={marketData?.gift_nifty?.stale ? 'GIFT (old)' : 'GIFT'} value={marketData?.gift_nifty?.value} change={marketData?.gift_nifty?.change} />
       </section>
       <div className="m-positions m-fill m-scroll">
-        <Positions {...positionsProps} />
+        {positionsProps.member || <Positions {...positionsProps} />}
       </div>
     </Page>
   )

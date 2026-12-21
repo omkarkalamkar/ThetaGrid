@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 import pytz
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import config
@@ -27,6 +28,7 @@ from config import (
 )
 from calculations import classify_oi_buildup
 import events
+import accounts
 import ai_review
 import algo
 import alarm
@@ -95,17 +97,39 @@ def atomic_write_json(path: str, data: Any):
 
 
 # ---------- Auth ----------
-def require_admin(x_admin_token: Optional[str] = Header(default=None)):
-    """
-    Protects endpoints that expose or change the broker account.
-    If ADMIN_TOKEN is empty, protection is off and these endpoints are public.
-    """
+accounts_db = accounts.Accounts()
+_UNSET = object()
+
+
+def _admin_token_ok(token: Optional[str]) -> bool:
     expected = config.ADMIN_TOKEN
-    if not expected:
+    return bool(expected and token and hmac.compare_digest(token.encode(), expected.encode()))
+
+
+def current_user(request: Request) -> Optional[Dict[str, Any]]:
+    """The logged-in customer for this request (X-Session header), cached on the request."""
+    u = getattr(request.state, "tg_user", _UNSET)
+    if u is _UNSET:
+        u = accounts_db.user_for(request.headers.get("x-session"))
+        request.state.tg_user = u
+    return u
+
+
+def is_owner(request: Request) -> bool:
+    if _admin_token_ok(request.headers.get("x-admin-token")):
         return True
-    if not x_admin_token or not hmac.compare_digest(x_admin_token.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="Invalid or missing admin token")
-    return True
+    u = current_user(request)
+    return bool(u and u["owner"])
+
+
+def require_admin(request: Request):
+    """
+    Endpoints that expose or change the owner's broker account (positions, orders, algo, alerts).
+    Allowed for the owner's account (or the ADMIN_TOKEN, if one is set). Customers get 403.
+    """
+    if is_owner(request):
+        return True
+    raise HTTPException(status_code=403 if current_user(request) else 401, detail="owner_only")
 
 
 device_guard = security.DeviceGuard()
@@ -830,12 +854,29 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Every API path needs a logged-in customer with an active plan (or the owner), except these
+PUBLIC_API_PREFIXES = ("/api/status", "/api/account/", "/api/billing/", "/api/push/key", "/api/alarm/ack")
+
+
+@app.middleware("http")
+async def members_only(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and request.method != "OPTIONS" and not path.startswith(PUBLIC_API_PREFIXES):
+        if not _admin_token_ok(request.headers.get("x-admin-token")):
+            u = current_user(request)
+            if not u:
+                return JSONResponse({"detail": "login_required"}, status_code=401)
+            if not u["active"]:
+                return JSONResponse({"detail": "plan_required"}, status_code=402)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Admin-Token", "X-Device-Token"],
+    allow_headers=["Content-Type", "X-Admin-Token", "X-Device-Token", "X-Session"],
 )
 
 
@@ -847,7 +888,7 @@ async def get_status():
         "status": "ok",
         "mode": "live" if (is_configured() and smart_client.authenticated) else "demo",
         "is_configured": is_configured(),
-        "admin_enabled": bool(config.ADMIN_TOKEN),
+        "admin_enabled": False,  # owner access is the owner's login now
         "timestamp": now_ist().isoformat(),
     }
 
@@ -1233,7 +1274,7 @@ def _trade_context(index: str):
 
 
 @app.get("/api/trade/hedges/{index}")
-async def trade_hedges(index: str, type: str, strike: float, _: bool = Depends(require_admin)):
+async def trade_hedges(index: str, type: str, strike: float):
     """Every hedge for one sold strike with credit, max loss, margin and ROI, and the recommended one."""
     index = _check_index(index)
     if type not in ("CE", "PE"):
@@ -1246,7 +1287,7 @@ async def trade_hedges(index: str, type: str, strike: float, _: bool = Depends(r
 
 
 @app.get("/api/trade/suggest/{index}")
-async def trade_suggest(index: str = "NIFTY", bias: str = "auto", _: bool = Depends(require_admin)):
+async def trade_suggest(index: str = "NIFTY", bias: str = "auto"):
     """Market read, the option chain and suggested spreads for the position builder."""
     index = _check_index(index)
     snap, options, chain, lot = _trade_context(index)
@@ -1351,8 +1392,11 @@ async def trade_funds(_: bool = Depends(require_admin)):
     return data
 
 
+_member_margin_at = [0.0]
+
+
 @app.post("/api/trade/margin")
-async def trade_margin(req: TradeRequest, _: bool = Depends(require_admin)):
+async def trade_margin(req: TradeRequest, request: Request):
     """Margin Angel One would block for these legs together (hedge benefit included)."""
     _broker_ready()
     index = _check_index(req.index)
@@ -1360,8 +1404,14 @@ async def trade_margin(req: TradeRequest, _: bool = Depends(require_admin)):
     product = _product(req.product)
     key = f"{product}|" + "|".join(sorted(f"{l['token']}:{l['action']}:{l['qty']}" for l in legs))
     hit = _margin_cache.get(key)
-    if hit and time.time() - hit["at"] < 20:
+    if hit and time.time() - hit["at"] < (20 if is_owner(request) else 120):
         return hit["data"]
+    # Customers share the owner's Angel rate limit: at most one fresh margin call every 2 s between them,
+    # so the owner's positions and exits never get starved
+    if not is_owner(request):
+        if time.time() - _member_margin_at[0] < 2.0:
+            raise HTTPException(status_code=429, detail="Margin is busy, try again in a moment")
+        _member_margin_at[0] = time.time()
     try:
         data = await asyncio.get_event_loop().run_in_executor(
             None, angel_margin_sync, trade.margin_request(legs, trade.EXCHANGE[index], product))
@@ -1620,7 +1670,11 @@ async def start_ai_review(_: bool = Depends(require_admin)):
 # ---------- WebSocket ----------
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    """Real-time market data WebSocket (public market data only)."""
+    """Real-time market data WebSocket: logged-in customers with an active plan, and the owner."""
+    u = accounts_db.user_for(websocket.query_params.get("session"))
+    if not (u and u["active"]) and not _admin_token_ok(websocket.query_params.get("admin")):
+        await websocket.close(code=4401)
+        return
     await websocket.accept()
     connected_clients.append(websocket)
     logger.info(f"WebSocket client connected. Total: {len(connected_clients)}")
@@ -2165,3 +2219,226 @@ async def set_pnl_limits(req: PnlLimitsRequest, _: bool = Depends(require_admin)
     pnl_limits.set(req.target, req.stoploss, req.auto_exit)
     logger.info(f"P&L limits set: target {req.target}, stop-loss {req.stoploss}, auto exit {req.auto_exit}")
     return pnl_limits.public()
+
+
+# ---------- Customer accounts, plans and payments (Razorpay) ----------
+def _env(name: str) -> str:
+    return os.getenv(name, "").strip()
+
+
+def _pro_enabled() -> bool:
+    return _env("PRO_ENABLED").lower() in ("1", "true", "yes")
+
+
+def _razorpay_ready() -> bool:
+    return bool(_env("RAZORPAY_KEY_ID") and _env("RAZORPAY_KEY_SECRET"))
+
+
+def _session_label(request: Request) -> str:
+    ua = request.headers.get("user-agent", "")
+    os_ = "iPhone" if "iPhone" in ua else "Android" if "Android" in ua else "Mac" if "Mac" in ua else \
+        "Windows" if "Windows" in ua else "Device"
+    return f"{os_} · {_client_ip(request)}"
+
+
+def _need_user(request: Request) -> Dict[str, Any]:
+    u = current_user(request)
+    if not u:
+        raise HTTPException(status_code=401, detail="login_required")
+    return u
+
+
+def _account_error(e: accounts.AccountError):
+    raise HTTPException(status_code=e.status, detail=str(e))
+
+
+class SignupRequest(BaseModel):
+    email: str
+    password: str
+    name: str
+    phone: str = ""
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class LogoutRequest(BaseModel):
+    everywhere: bool = False
+
+
+class PasswordRequest(BaseModel):
+    old: str
+    new: str
+
+
+class ClaimOwnerRequest(BaseModel):
+    code: str
+
+
+class OrderRequest(BaseModel):
+    plan: str
+
+
+class VerifyRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class GrantRequest(BaseModel):
+    user_id: int
+    tier: str
+    days: int
+
+
+def _plans_public() -> List[Dict[str, Any]]:
+    return [{"id": k, "tier": v["tier"], "days": v["days"], "amount": v["amount"] / 100, "label": v["label"],
+             "available": v["tier"] != "pro" or _pro_enabled()} for k, v in accounts.PLANS.items()]
+
+
+@app.post("/api/account/signup")
+async def account_signup(req: SignupRequest, request: Request):
+    try:
+        out = accounts_db.signup(req.email, req.password, req.name, req.phone, _session_label(request))
+    except accounts.AccountError as e:
+        _account_error(e)
+    logger.info(f"New account #{out['user']['id']}")
+    return out
+
+
+@app.post("/api/account/login")
+async def account_login(req: LoginRequest, request: Request):
+    try:
+        return await asyncio.get_event_loop().run_in_executor(
+            None, accounts_db.login, req.email, req.password, _client_ip(request), _session_label(request))
+    except accounts.AccountError as e:
+        _account_error(e)
+
+
+@app.post("/api/account/logout")
+async def account_logout(req: LogoutRequest, request: Request):
+    accounts_db.logout(request.headers.get("x-session"), req.everywhere)
+    return {"ok": True}
+
+
+@app.get("/api/account/me")
+async def account_me(request: Request):
+    u = _need_user(request)
+    return {"user": u, "payments": accounts_db.payments_for(u["id"]), "plans": _plans_public(),
+            "razorpay": _razorpay_ready()}
+
+
+@app.post("/api/account/password")
+async def account_password(req: PasswordRequest, request: Request):
+    u = _need_user(request)
+    try:
+        accounts_db.change_password(u["id"], req.old, req.new)
+    except accounts.AccountError as e:
+        _account_error(e)
+    return {"ok": True}
+
+
+@app.post("/api/account/claim-owner")
+async def account_claim_owner(req: ClaimOwnerRequest, request: Request):
+    """The owner turns their own login into the owner account with the security code (ACTION_CODE)."""
+    u = _need_user(request)
+    if not device_guard.configured():
+        raise HTTPException(status_code=403, detail="security_code_not_set")
+    try:
+        dev = device_guard.trust(req.code, _client_ip(request), _session_label(request))
+    except security.RateLimited as e:
+        raise HTTPException(status_code=429, detail=f"Too many tries, wait {e} s")
+    if not dev:
+        logger.warning(f"Wrong security code on owner claim from {_client_ip(request)} (account #{u['id']})")
+        raise HTTPException(status_code=400, detail="Wrong security code")
+    accounts_db.make_owner(u["id"])
+    logger.info(f"Account #{u['id']} is now the owner")
+    return {"ok": True, "device_token": dev["token"], "user": accounts_db.user_for(request.headers.get("x-session"))}
+
+
+@app.get("/api/billing/plans")
+async def billing_plans():
+    return {"plans": _plans_public(), "razorpay": _razorpay_ready()}
+
+
+@app.post("/api/billing/order")
+async def billing_order(req: OrderRequest, request: Request):
+    """Creates a Razorpay order for a plan; the browser opens Razorpay Checkout with it."""
+    import httpx
+    u = _need_user(request)
+    plan = accounts.PLANS.get(req.plan)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Unknown plan")
+    if plan["tier"] == "pro" and not _pro_enabled():
+        raise HTTPException(status_code=400, detail="Pro is coming soon")
+    if not _razorpay_ready():
+        raise HTTPException(status_code=503, detail="Online payment is not set up yet")
+    body = {"amount": plan["amount"], "currency": "INR", "receipt": f"u{u['id']}-{int(time.time())}",
+            "notes": {"user_id": str(u["id"]), "plan": req.plan}}
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.post("https://api.razorpay.com/v1/orders", json=body,
+                                  auth=(_env("RAZORPAY_KEY_ID"), _env("RAZORPAY_KEY_SECRET")))
+        r.raise_for_status()
+        order = r.json()
+    except Exception as e:
+        logger.error(f"Razorpay order failed: {e}")
+        raise HTTPException(status_code=502, detail="Could not start the payment, try again")
+    accounts_db.record_order(order["id"], u["id"], req.plan, plan["amount"])
+    return {"order_id": order["id"], "amount": plan["amount"], "currency": "INR", "key_id": _env("RAZORPAY_KEY_ID"),
+            "label": plan["label"], "name": u["name"], "email": u["email"], "phone": u["phone"]}
+
+
+@app.post("/api/billing/verify")
+async def billing_verify(req: VerifyRequest, request: Request):
+    """Checkout success callback: the signature proves Razorpay took the money for this order."""
+    u = _need_user(request)
+    p = accounts_db.order(req.razorpay_order_id)
+    if not p or p["user_id"] != u["id"]:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if not accounts.razorpay_signature_ok(req.razorpay_order_id, req.razorpay_payment_id, req.razorpay_signature,
+                                          _env("RAZORPAY_KEY_SECRET")):
+        logger.warning(f"Bad Razorpay signature for {req.razorpay_order_id}")
+        raise HTTPException(status_code=400, detail="Payment could not be verified")
+    user = accounts_db.mark_paid(req.razorpay_order_id, req.razorpay_payment_id)
+    logger.info(f"Payment verified: account #{u['id']} {p['plan']} ₹{p['amount'] / 100:.0f}")
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/billing/webhook")
+async def billing_webhook(request: Request):
+    """Razorpay webhook (payment.captured / order.paid): activates the plan even if the browser closed."""
+    raw = await request.body()
+    if not accounts.webhook_signature_ok(raw, request.headers.get("x-razorpay-signature", ""),
+                                         _env("RAZORPAY_WEBHOOK_SECRET")):
+        raise HTTPException(status_code=400, detail="bad signature")
+    try:
+        ev = json.loads(raw)
+        pay = ev.get("payload", {}).get("payment", {}).get("entity", {})
+        if ev.get("event") in ("payment.captured", "order.paid") and pay.get("order_id") and pay.get("status") == "captured":
+            p = accounts_db.order(pay["order_id"])
+            if p and int(pay.get("amount", 0)) >= int(p["amount"]):
+                accounts_db.mark_paid(pay["order_id"], pay.get("id", ""))
+                logger.info(f"Webhook: plan active for order {pay['order_id']}")
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+    return {"ok": True}
+
+
+@app.get("/api/admin/users")
+async def admin_users(_: bool = Depends(require_admin)):
+    users = accounts_db.list_users()
+    return {"users": users, "count": len(users), "active": sum(1 for u in users if u["active"] and not u["owner"]),
+            "revenue": sum(u["paid_total"] for u in users)}
+
+
+@app.post("/api/admin/grant")
+async def admin_grant(req: GrantRequest, _: bool = Depends(require_admin), _act: bool = Depends(require_action)):
+    try:
+        u = accounts_db.grant(req.user_id, req.tier, req.days)
+    except accounts.AccountError as e:
+        _account_error(e)
+    logger.info(f"Plan set by owner: account #{req.user_id} {req.tier} {req.days}d")
+    return {"user": u}

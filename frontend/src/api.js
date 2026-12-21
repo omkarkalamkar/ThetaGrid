@@ -76,6 +76,9 @@ export async function adminFetch(path, options = {}, retried = false) {
   } catch {
     data = null
   }
+  if (res.status === 403 && data?.detail === 'owner_only') {
+    throw new Error('Placing orders needs Pro with your own Angel One connected.')
+  }
   if (res.status === 403 && data?.detail === 'security_code_not_set') {
     throw new Error('Locked: no security code is set on the server yet (ACTION_CODE).')
   }

@@ -119,7 +119,7 @@ function AlertRow({ alert }) {
   )
 }
 
-export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClear }) {
+export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClear, owner = true }) {
   const [open, setOpen] = useState(false)
   const [perm, setPerm] = useState(notificationSupport)
   const ref = useRef(null)
@@ -227,7 +227,7 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
               <Toggle label="Algo entries, adjustments and exits (phone)" checked={prefs.algo} onChange={set('algo')} disabled={!prefs.enabled} />
               <Toggle label="Live P&L on lock screen · every 5 min (phone)" checked={prefs.pnllive} onChange={set('pnllive')} disabled={!prefs.enabled} />
             </div>
-            <div className="push-box">
+            {owner && <div className="push-box">
               <Toggle
                 label={<b>Phone notifications · even when closed</b>}
                 checked={push.on}
@@ -241,7 +241,7 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
                 <button className="push-test" disabled={push.busy} onClick={() => testPush().then(() => setPush(p => ({ ...p, msg: 'Test sent.' }))).catch(e => setPush(p => ({ ...p, msg: e.message })))}>Send test</button>
               )}
               {push.msg && <div className="push-hint">{push.msg}</div>}
-            </div>
+            </div>}
             <Toggle label="Sound" checked={prefs.sound} onChange={set('sound')} disabled={!prefs.enabled} />
             <Toggle
               label={perm === 'denied' ? 'Desktop notifications (blocked in browser)' : perm === 'unsupported' ? 'Desktop notifications (not supported)' : 'Desktop notifications'}
@@ -249,7 +249,7 @@ export function AlertBell({ alerts, unread, prefs, onPrefsChange, onOpen, onClea
               onChange={enableDesktop}
               disabled={!prefs.enabled || perm === 'denied' || perm === 'unsupported'}
             />
-            <DeviceSecurity />
+            {owner && <DeviceSecurity />}
           </div>
           <div style={{ maxHeight: '300px', overflowY: 'auto', padding: '0 12px' }}>
             {alerts.length === 0 ? (

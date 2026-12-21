@@ -59,3 +59,7 @@ coverage.xml
 .pytest_cache/
 !backend/events_manual.json
 backend/ai_usage.json
+
+# Marketing video master copy (web copy lives in frontend/public/media)
+ThetaGrid-demo-1080p.mp4
+backend/accounts.db*
