@@ -24,42 +24,90 @@ function Modal({ title, onClose, children, wide }) {
 
 export function AuthModal({ mode, pending, onMode, onClose, onDone }) {
   const signup = mode === 'signup'
-  const [f, setF] = useState({ name: '', email: '', phone: '', password: '' })
+  const [usePw, setUsePw] = useState(false) // older accounts made with a password
+  const [step, setStep] = useState('email') // email → code
+  const [isNew, setIsNew] = useState(false)
+  const [f, setF] = useState({ name: '', email: '', phone: '', code: '', password: '' })
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [wait, setWait] = useState(0)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
-  const submit = async (e) => {
-    e.preventDefault()
+  useEffect(() => {
+    if (wait <= 0) return
+    const t = setTimeout(() => setWait(wait - 1), 1000)
+    return () => clearTimeout(t)
+  }, [wait])
+
+  const run = async (fn) => {
     setErr(null)
     setBusy(true)
-    try {
-      onDone(signup ? await account.signup(f) : await account.login(f.email, f.password))
-    } catch (e2) {
-      setErr(e2.message)
-    } finally {
-      setBusy(false)
-    }
+    try { await fn() } catch (e2) { setErr(e2.message) } finally { setBusy(false) }
   }
+  const send = (e) => {
+    e?.preventDefault()
+    run(async () => {
+      const d = await account.otpSend(f.email)
+      setIsNew(d.new)
+      setStep('code')
+      setF((x) => ({ ...x, code: '' }))
+      setWait(60)
+    })
+  }
+  const verify = (e) => {
+    e.preventDefault()
+    run(async () => onDone(await account.otpVerify({ email: f.email, code: f.code, name: f.name, phone: f.phone })))
+  }
+  const pwLogin = (e) => {
+    e.preventDefault()
+    run(async () => onDone(await account.login(f.email, f.password)))
+  }
+
+  const title = step === 'code' ? 'Check your email' : signup ? 'Create your account' : 'Log in or sign up'
+  const sub = step === 'code' ? <>We sent a 6-digit code to <b>{f.email}</b>.</>
+    : pending ? `Next: pay for ${pending.label}.` : 'Enter your email. We will send you a login code, no password needed.'
+
   return (
-    <Modal title={signup ? 'Create account' : 'Log in'} onClose={onClose}>
+    <Modal title="Log in" onClose={onClose}>
       <div className="s-logo center"><span>θ</span>ThetaGrid</div>
-      <h3 className="s-m-title">{signup ? 'Create your account' : 'Welcome back'}</h3>
-      <p className="s-m-sub">{pending ? `Next: pay for ${pending.label}.` : signup ? 'Takes 30 seconds. Pick a plan right after.' : 'Log in to open your dashboard.'}</p>
-      <form onSubmit={submit} className="s-form">
-        {signup && <label>Full name<input required autoComplete="name" value={f.name} onChange={set('name')} /></label>}
-        <label>Email<input required type="email" autoComplete="email" value={f.email} onChange={set('email')} /></label>
-        {signup && <label>Mobile (for payment receipts)<input type="tel" autoComplete="tel" inputMode="tel" value={f.phone} onChange={set('phone')} placeholder="+91" /></label>}
-        <label>Password<input required type="password" minLength={signup ? 8 : 1} autoComplete={signup ? 'new-password' : 'current-password'} value={f.password} onChange={set('password')} />
-          {signup && <small>At least 8 characters.</small>}
-        </label>
-        {err && <div className="s-err">{err}</div>}
-        <button className="s-btn primary block" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}</button>
-      </form>
+      <h3 className="s-m-title">{usePw ? 'Log in with password' : title}</h3>
+      <p className="s-m-sub">{usePw ? 'For accounts made with a password.' : sub}</p>
+
+      {usePw ? (
+        <form onSubmit={pwLogin} className="s-form">
+          <label>Email<input required type="email" autoComplete="email" value={f.email} onChange={set('email')} /></label>
+          <label>Password<input required type="password" autoComplete="current-password" value={f.password} onChange={set('password')} /></label>
+          {err && <div className="s-err">{err}</div>}
+          <button className="s-btn primary block" disabled={busy}>{busy ? 'Please wait…' : 'Log in'}</button>
+        </form>
+      ) : step === 'email' ? (
+        <form onSubmit={send} className="s-form">
+          <label>Email<input required type="email" autoComplete="email" inputMode="email" autoFocus value={f.email} onChange={set('email')} placeholder="you@example.com" /></label>
+          {err && <div className="s-err">{err}</div>}
+          <button className="s-btn primary block" disabled={busy}>{busy ? 'Sending…' : 'Send login code'}</button>
+        </form>
+      ) : (
+        <form onSubmit={verify} className="s-form">
+          <label>Login code<input className="s-otp" required autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
+            value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.replace(/\D/g, '').slice(0, 6) })} placeholder="••••••" /></label>
+          {isNew && <>
+            <label>Full name<input required autoComplete="name" value={f.name} onChange={set('name')} /></label>
+            <label>Mobile (for payment receipts)<input type="tel" autoComplete="tel" inputMode="tel" value={f.phone} onChange={set('phone')} placeholder="+91" /></label>
+          </>}
+          {err && <div className="s-err">{err}</div>}
+          <button className="s-btn primary block" disabled={busy || f.code.length !== 6}>{busy ? 'Checking…' : isNew ? 'Create account' : 'Log in'}</button>
+          <div className="s-otp-row">
+            <a href="#login" onClick={(e) => { e.preventDefault(); setStep('email'); setErr(null) }}>Change email</a>
+            {wait > 0 ? <span>Resend in {wait}s</span> : <a href="#login" onClick={(e) => { e.preventDefault(); send() }}>Resend code</a>}
+          </div>
+          <small className="s-m-fine">Not in your inbox? Check Spam or Promotions.</small>
+        </form>
+      )}
+
       <div className="s-m-switch">
-        {signup ? <>Already have an account? <a href="#login" onClick={(e) => { e.preventDefault(); onMode('login') }}>Log in</a></>
-          : <>New here? <a href="#signup" onClick={(e) => { e.preventDefault(); onMode('signup') }}>Create an account</a></>}
+        {usePw ? <a href="#login" onClick={(e) => { e.preventDefault(); setUsePw(false); setErr(null) }}>Log in with an email code instead</a>
+          : step === 'email' && <a href="#login" className="muted" onClick={(e) => { e.preventDefault(); setUsePw(true); setErr(null); onMode('login') }}>Have a password? Log in with it</a>}
       </div>
-      {signup && <p className="s-m-fine">By creating an account you agree to the <a href="/terms/">Terms</a> and <a href="/privacy/">Privacy policy</a>.</p>}
+      {!usePw && <p className="s-m-fine">By continuing you agree to the <a href="/terms/">Terms</a> and <a href="/privacy/">Privacy policy</a>.</p>}
     </Modal>
   )
 }
@@ -67,7 +115,6 @@ export function AuthModal({ mode, pending, onMode, onClose, onDone }) {
 export function AccountModal({ onClose, onUser, onLogout, onBuy, plans }) {
   const [me, setMe] = useState(null)
   const [err, setErr] = useState(null)
-  const [pw, setPw] = useState(null) // {old, nw, msg}
   const [owner, setOwner] = useState(null) // {code, msg, busy}
 
   const load = () => account.me().then(d => { setMe(d); onUser(d.user) }).catch(e => setErr(e.message))
@@ -79,10 +126,6 @@ export function AccountModal({ onClose, onUser, onLogout, onBuy, plans }) {
   const tierName = u.owner ? 'Owner' : u.tier === 'pro' ? 'Pro' : u.tier === 'basic' ? 'Basic' : 'No active plan'
   const renew = plans.filter(p => p.available)
 
-  const changePw = async (e) => {
-    e.preventDefault()
-    try { await account.password(pw.old, pw.nw); setPw({ old: '', nw: '', msg: 'Password changed.' }) } catch (e2) { setPw({ ...pw, msg: e2.message }) }
-  }
   const claim = async (e) => {
     e.preventDefault()
     setOwner({ ...owner, busy: true, msg: null })
@@ -122,14 +165,6 @@ export function AccountModal({ onClose, onUser, onLogout, onBuy, plans }) {
       )}
 
       <div className="s-acct-actions">
-        {!pw ? <button className="s-link" onClick={() => setPw({ old: '', nw: '' })}>Change password</button> : (
-          <form className="s-form tight" onSubmit={changePw}>
-            <input type="password" placeholder="Current password" autoComplete="current-password" value={pw.old} onChange={e => setPw({ ...pw, old: e.target.value })} required />
-            <input type="password" placeholder="New password (8+ chars)" autoComplete="new-password" minLength={8} value={pw.nw} onChange={e => setPw({ ...pw, nw: e.target.value })} required />
-            <button className="s-btn ghost sm">Save</button>
-            {pw.msg && <div className="s-m-sub">{pw.msg}</div>}
-          </form>
-        )}
         <button className="s-link" onClick={() => account.logout().then(onLogout)}>Log out</button>
         <button className="s-link" onClick={() => account.logout(true).then(onLogout)}>Log out on all devices</button>
         {!u.owner && (!owner ? <button className="s-link muted" onClick={() => setOwner({ code: '' })}>I own this ThetaGrid</button> : (

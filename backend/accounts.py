@@ -31,6 +31,9 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "accounts.db"
 PBKDF2_ITER = 310_000
 SESSION_DAYS = 30
 MAX_SESSIONS_PER_USER = 10
+OTP_TTL_S = 600
+OTP_RESEND_S = 60
+OTP_TRIES = 5
 
 # amount in paise
 PLANS: Dict[str, Dict[str, Any]] = {
@@ -122,6 +125,13 @@ class Accounts:
                 expires_at TEXT NOT NULL,
                 label TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS otps (
+                email TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                sent_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS payments (
                 order_id TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -157,6 +167,81 @@ class Accounts:
         now = time.time()
         for k in keys:
             self._fails.setdefault(k, []).append(now)
+
+    # ---------- email OTP login ----------
+    def _hits(self, key: str, window: float) -> List[float]:
+        cutoff = time.time() - window
+        hits = [t for t in self._fails.get(key, []) if t > cutoff]
+        self._fails[key] = hits
+        return hits
+
+    def otp_create(self, email: str, ip: str) -> Dict[str, Any]:
+        """Makes a 6-digit code for this email (valid 10 min). Returns the code (to email) and whether the
+        email is new. Limits: one code per 60 s per email, 6 per hour per email, 30 per hour per IP."""
+        email = _norm_email(email)
+        if not _valid_email(email):
+            raise AccountError("Enter a valid email address.")
+        now = time.time()
+        with self._db() as db:
+            row = db.execute("SELECT sent_at FROM otps WHERE email=?", (email,)).fetchone()
+        if row and now - row["sent_at"] < OTP_RESEND_S:
+            raise AccountError(f"Code already sent. You can ask again in {int(OTP_RESEND_S - (now - row['sent_at'])) + 1} s.", 429)
+        if len(self._hits("otp-e:" + email, 3600)) >= 6 or len(self._hits("otp-ip:" + ip, 3600)) >= 30:
+            raise AccountError("Too many codes asked. Try again in an hour.", 429)
+        self._fail("otp-e:" + email, "otp-ip:" + ip)
+        code = "".join(secrets.choice("0123456789") for _ in range(6))
+        with self.lock, self._db() as db:
+            db.execute("INSERT OR REPLACE INTO otps (email, code, expires_at, attempts, sent_at) VALUES (?,?,?,0,?)",
+                       (email, _sha(email + ":" + code), now + OTP_TTL_S, now))
+            new = not db.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone()
+        return {"email": email, "code": code, "new": new}
+
+    def otp_cancel(self, email: str):
+        """Forgets a code that could not be emailed, so the user can ask again at once."""
+        with self._db() as db:
+            db.execute("DELETE FROM otps WHERE email=?", (_norm_email(email),))
+
+    def otp_login(self, email: str, code: str, name: str, phone: str, label: str = "",
+                  owner_email: str = "") -> Dict[str, Any]:
+        """Checks the code (5 tries), then logs in, creating the account on first login."""
+        email = _norm_email(email)
+        code = "".join(ch for ch in (code or "") if ch.isdigit())
+        err: Optional[AccountError] = None
+        with self.lock, self._db() as db:  # commit the try count before raising
+            row = db.execute("SELECT * FROM otps WHERE email=?", (email,)).fetchone()
+            if not row or row["expires_at"] < time.time():
+                err = AccountError("Code expired. Ask for a new one.", 401)
+            elif row["attempts"] >= OTP_TRIES:
+                db.execute("DELETE FROM otps WHERE email=?", (email,))
+                err = AccountError("Too many wrong codes. Ask for a new one.", 429)
+            elif not hmac.compare_digest(row["code"], _sha(email + ":" + code)):
+                db.execute("UPDATE otps SET attempts=attempts+1 WHERE email=?", (email,))
+                left = OTP_TRIES - row["attempts"] - 1
+                err = AccountError(f"Wrong code. {left} tr{'y' if left == 1 else 'ies'} left." if left else
+                                   "Wrong code. Ask for a new one.", 401)
+        if err:
+            raise err
+        with self.lock, self._db() as db:
+            u = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            name = (name or "").strip()[:80]
+            phone = "".join(ch for ch in (phone or "") if ch.isdigit() or ch == "+")[:16]
+            if not u and not name:
+                raise AccountError("Enter your name.")
+            if db.execute("DELETE FROM otps WHERE email=?", (email,)).rowcount != 1:
+                raise AccountError("Code expired. Ask for a new one.", 401)  # used by a parallel request
+            if not u:
+                # "!" can never match a password hash: OTP-only account
+                uid = db.execute("INSERT INTO users (email, name, phone, pw, created_at) VALUES (?,?,?,?,?)",
+                                 (email, name, phone, "!", _iso(_now()))).lastrowid
+                new = True
+            else:
+                uid, new = u["id"], False
+            if owner_email and email == _norm_email(owner_email):
+                db.execute("UPDATE users SET role='owner' WHERE id=?", (uid,))
+            db.execute("UPDATE users SET last_login=? WHERE id=?", (_iso(_now()), uid))
+        out = self._new_session(uid, label)
+        out["new"] = new
+        return out
 
     # ---------- users ----------
     @staticmethod

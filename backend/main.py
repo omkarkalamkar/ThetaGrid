@@ -2317,6 +2317,76 @@ async def account_login(req: LoginRequest, request: Request):
         _account_error(e)
 
 
+class OtpSendRequest(BaseModel):
+    email: str
+
+
+class OtpVerifyRequest(BaseModel):
+    email: str
+    code: str
+    name: str = ""
+    phone: str = ""
+
+
+def _smtp_ready() -> bool:
+    return bool(_env("SMTP_USER") and _env("SMTP_PASS"))
+
+
+def _send_otp_email(to: str, code: str):
+    """Sends the login code from the owner's mailbox (Gmail: SMTP_USER + a Google app password in SMTP_PASS)."""
+    import smtplib
+    from email.message import EmailMessage
+    from email.utils import formataddr
+    user = _env("SMTP_USER")
+    msg = EmailMessage()
+    msg["Subject"] = f"{code} is your ThetaGrid login code"
+    msg["From"] = formataddr((_env("SMTP_FROM_NAME") or "ThetaGrid", user))
+    msg["To"] = to
+    msg.set_content(f"Your ThetaGrid login code is {code}\n\nIt works for 10 minutes. "
+                    "If you did not ask for it, ignore this email.\n\nThetaGrid · https://thetagrid.peerpays.in")
+    msg.add_alternative(f"""<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:440px;margin:auto;padding:28px;color:#0f172a">
+<div style="font-size:20px;font-weight:800">&theta; ThetaGrid</div>
+<p style="font-size:15px;color:#475569;margin:22px 0 8px">Your login code</p>
+<div style="font-size:38px;font-weight:800;letter-spacing:10px;background:#f1f5f9;border-radius:12px;padding:16px 0;text-align:center">{code}</div>
+<p style="font-size:13px;color:#64748b;margin-top:18px">It works for 10 minutes. If you did not ask for it, ignore this email.</p>
+</div>""", subtype="html")
+    host = _env("SMTP_HOST") or "smtp.gmail.com"
+    port = int(_env("SMTP_PORT") or 587)
+    with smtplib.SMTP(host, port, timeout=20) as s:
+        s.starttls()
+        s.login(user, _env("SMTP_PASS"))
+        s.send_message(msg)
+
+
+@app.post("/api/account/otp/send")
+async def account_otp_send(req: OtpSendRequest, request: Request):
+    if not _smtp_ready():
+        raise HTTPException(status_code=503, detail="Email login is not set up yet. Please try again later.")
+    try:
+        d = accounts_db.otp_create(req.email, _client_ip(request))
+    except accounts.AccountError as e:
+        _account_error(e)
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, _send_otp_email, d["email"], d["code"])
+    except Exception as e:
+        accounts_db.otp_cancel(d["email"])
+        logger.error(f"Login code email failed: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=502, detail="Could not send the email. Check the address and try again.")
+    return {"sent": True, "new": d["new"]}
+
+
+@app.post("/api/account/otp/verify")
+async def account_otp_verify(req: OtpVerifyRequest, request: Request):
+    try:
+        out = accounts_db.otp_login(req.email, req.code, req.name, req.phone, _session_label(request),
+                                    _env("OWNER_EMAIL"))
+    except accounts.AccountError as e:
+        _account_error(e)
+    if out.pop("new", False):
+        logger.info(f"New account #{out['user']['id']} (email code)")
+    return out
+
+
 @app.post("/api/account/logout")
 async def account_logout(req: LogoutRequest, request: Request):
     accounts_db.logout(request.headers.get("x-session"), req.everywhere)
