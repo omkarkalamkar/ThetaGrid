@@ -117,6 +117,92 @@ function DemoVideo() {
   )
 }
 
+const CHAPTERS = [
+  { t: 0, title: 'Live P&L', text: 'Day P&L, MTM curve and profit captured, refreshing every few seconds.' },
+  { t: 5.8, title: 'Position Doctor', text: 'Hold, book or act on every leg, with target and stop-loss auto exit.' },
+  { t: 8.7, title: 'Trend & key levels', text: 'Supertrend, EMA and RSI, then ATM, straddle, IV, expected move and range.' },
+  { t: 13.4, title: 'Straddle decay & PCR', text: 'ATM straddle against its VWAP, and the PCR line through the day.' },
+  { t: 15.6, title: 'OI buildup', text: 'Call writers vs put writers, strike by strike, and where the walls are.' },
+  { t: 17.6, title: 'Smart spreads', text: 'Credit spreads at OI walls with max profit, max loss, margin and POP.' },
+  { t: 22.5, title: 'Event calendar', text: 'High-impact events and market holidays for the next 7 days.' },
+]
+
+function PhoneDemo() {
+  const ref = useRef(null)
+  const wrap = useRef(null)
+  const [at, setAt] = useState(0)
+  const [view, setView] = useState('phone')
+  useEffect(() => {
+    if (view !== 'phone') return
+    const el = wrap.current
+    const onScroll = () => {
+      const r = el.getBoundingClientRect()
+      const vh = window.innerHeight
+      const k = Math.max(0, Math.min(1, (vh - r.top) / (vh * 0.9)))
+      el.style.setProperty('--k', String(k))
+    }
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    const io = new IntersectionObserver(([e]) => {
+      const v = ref.current
+      if (!v) return
+      if (e.isIntersecting) v.play().catch(() => {})
+      else v.pause()
+    }, { threshold: 0.3 })
+    io.observe(el)
+    let raf
+    const tick = () => { if (ref.current) setAt(ref.current.currentTime); raf = requestAnimationFrame(tick) }
+    raf = requestAnimationFrame(tick)
+    return () => { window.removeEventListener('scroll', onScroll); io.disconnect(); cancelAnimationFrame(raf) }
+  }, [view])
+  const dur = ref.current?.duration || 26.9
+  let idx = 0
+  CHAPTERS.forEach((c, i) => { if (at >= c.t) idx = i })
+  const end = CHAPTERS[idx + 1]?.t ?? dur
+  const prog = Math.max(0, Math.min(1, (at - CHAPTERS[idx].t) / (end - CHAPTERS[idx].t)))
+  const list = useRef(null)
+  useEffect(() => {
+    const ol = list.current
+    const li = ol?.children[idx]
+    if (!ol || !li || ol.scrollWidth <= ol.clientWidth) return
+    ol.scrollTo({ left: li.offsetLeft - (ol.clientWidth - li.offsetWidth) / 2, behavior: 'smooth' })
+  }, [idx])
+  const seek = (c) => { const v = ref.current; if (!v) return; v.currentTime = c.t + 0.05; v.play().catch(() => {}) }
+  return (
+    <>
+      <div className="s-seg" role="tablist" aria-label="Demo view">
+        <button role="tab" aria-selected={view === 'phone'} className={view === 'phone' ? 'on' : ''} onClick={() => setView('phone')}>Phone</button>
+        <button role="tab" aria-selected={view === 'desktop'} className={view === 'desktop' ? 'on' : ''} onClick={() => setView('desktop')}>Desktop</button>
+      </div>
+      {view === 'desktop' ? <DemoVideo /> : (
+        <div className="s-pdemo" ref={wrap}>
+          <ol className="s-chap" ref={list}>
+            {CHAPTERS.map((c, i) => (
+              <li key={c.title} className={i === idx ? 'on' : i < idx ? 'done' : ''}>
+                <button onClick={() => seek(c)}>
+                  <span className="s-chap-n">{String(i + 1).padStart(2, '0')}</span>
+                  <span className="s-chap-b"><b>{c.title}</b><span>{c.text}</span></span>
+                </button>
+                <i style={{ transform: `scaleX(${i === idx ? prog : i < idx ? 1 : 0})` }} />
+              </li>
+            ))}
+          </ol>
+          <div className="s-phone-stage">
+            <div className="s-phone-glow" />
+            <div className="s-phone">
+              <div className="s-screen">
+                <div className="s-status"><b>9:41</b><span className="s-island" /><span className="s-sig"><i /><i /><i /><i /><em /></span></div>
+                <video ref={ref} src="/media/demo-mobile.mp4" poster="/media/poster-mobile.jpg" muted loop playsInline preload="metadata" />
+              </div>
+            </div>
+            <div className="s-phone-tag">Sample positions · real app</div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
 function PriceCard({ plan, featured, busy, onBuy, perMonth, save, items, cta }) {
   return (
     <div className={`s-price rv${featured ? ' featured' : ''}`}>
@@ -259,10 +345,10 @@ export default function Site() {
       <section className="s-sec" id="demo">
         <div className="s-head rv">
           <div className="s-eyebrow dark">See it in action</div>
-          <h2>One screen. Everything a seller checks.</h2>
-          <p>A 30-second tour of the live dashboard: positions, key levels, OI walls, straddle decay and the position builder.</p>
+          <h2>Your whole trading day, in your pocket.</h2>
+          <p>A 30-second recording of the real phone app: P&amp;L climbing live, then levels, trend, straddle decay, OI walls and smart spreads. Tap any step to jump to it.</p>
         </div>
-        <DemoVideo />
+        <PhoneDemo />
       </section>
 
       <section className="s-sec alt" id="features">
