@@ -13,7 +13,7 @@ const PAGES = {
         <h2>2. Not investment advice</h2>
         <p>Nothing in the Service is investment advice, a research report or a recommendation to buy, sell or hold any security or derivative. {B.brand} is not registered with SEBI as an investment adviser or research analyst. You alone decide your trades and are responsible for their results. Trading in equity derivatives involves substantial risk of loss; as per a SEBI study, 9 out of 10 individual traders in equity F&O incurred net losses.</p>
         <h2>3. Accounts</h2>
-        <p>One account is for one person. Keep your password private; you are responsible for activity on your account. Sharing an account, reselling access or copying data out of the Service in bulk is not allowed and may lead to suspension without refund.</p>
+        <p>One account is for one person. Keep access to your email and devices private; you are responsible for activity on your account. Sharing an account, reselling access or copying data out of the Service in bulk is not allowed and may lead to suspension without refund.</p>
         <h2>4. Plans and payment</h2>
         <p>Plans are prepaid for the period shown (1 month or 1 year) and start when the payment is confirmed. They do not renew automatically. Payments are processed by Razorpay; we do not see or store your card or bank details.</p>
         <h2>5. Broker connection (Pro)</h2>
@@ -34,7 +34,7 @@ const PAGES = {
         <p>This policy explains what {B.legalName} collects when you use {B.website} and why.</p>
         <h2>What we collect</h2>
         <ul>
-          <li><b>Account:</b> your name, email, mobile number and a hashed password (we never store the password itself).</li>
+          <li><b>Account:</b> your name, email and mobile number. Login codes are stored only as a hash and expire in 10 minutes.</li>
           <li><b>Payments:</b> plan, amount, date and the Razorpay order and payment IDs. Card, UPI and bank details are handled by Razorpay and never reach us.</li>
           <li><b>Usage:</b> login times, IP address and device type, used for security and to stop account sharing.</li>
           <li><b>Broker (Pro, if you connect it):</b> what is needed to show your positions and place the orders you ask for.</li>

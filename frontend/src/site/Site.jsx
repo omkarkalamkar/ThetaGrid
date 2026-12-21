@@ -41,7 +41,7 @@ const FEATURES = [
 const FAQ = [
   ['Is this investment advice or a tips service?', 'No. ThetaGrid is an analytics tool. It shows market data and calculations (OI, levels, Greeks, spreads) so you can make your own decisions. We do not give buy/sell recommendations or manage money, and we are not registered with SEBI as an investment adviser or research analyst.'],
   ['Do I need an Angel One account?', 'Not for Basic: the market data comes from our feed. Pro lets you connect your own Angel One account to see your positions, P&L and use auto exit.'],
-  ['How do I log in after paying?', 'Create your account with email and password, pay with UPI, card or net banking through Razorpay, and the dashboard opens right away. Log in from any phone or computer with the same email.'],
+  ['How do I log in after paying?', 'Enter your email and type the 6-digit code we send you (no password needed), pay with UPI, card or net banking through Razorpay, and the dashboard opens right away. Log in from any phone or computer with the same email.'],
   ['Which devices does it work on?', 'Any modern browser on Android, iPhone, Mac or Windows. On the phone, use "Add to Home Screen" to open it like an app.'],
   ['Can I cancel?', 'Plans are prepaid for 1 month or 1 year and do not renew on their own, so there is nothing to cancel. See the refund policy for details.'],
   ['Is the data real-time?', 'Prices and OI stream live from the exchange feed through the broker API during market hours (09:15 to 15:30 IST).'],
