@@ -155,7 +155,7 @@ function PhoneDemo() {
     raf = requestAnimationFrame(tick)
     return () => { window.removeEventListener('scroll', onScroll); io.disconnect(); cancelAnimationFrame(raf) }
   }, [view])
-  const dur = ref.current?.duration || 26.9
+  const dur = 26.9 // demo-mobile.mp4 length
   let idx = 0
   CHAPTERS.forEach((c, i) => { if (at >= c.t) idx = i })
   const end = CHAPTERS[idx + 1]?.t ?? dur
