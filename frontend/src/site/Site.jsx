@@ -229,7 +229,7 @@ export default function Site() {
             <p>Live OI buildup, key levels, straddle decay, smart credit spreads and seller alerts in one fast dashboard. Built by an option seller, for option sellers.</p>
             <div className="s-hero-cta">
               <a className="s-btn primary lg" href="#pricing">Start at {inr(p.basic_m?.amount || 999)}/month</a>
-              <a className="s-btn glass lg" href="#demo"><Icon d={I.play} size={16} /> Watch 60-sec demo</a>
+              <a className="s-btn glass lg" href="#demo"><Icon d={I.play} size={16} /> Watch 30-sec demo</a>
             </div>
             <div className="s-hero-points">
               <span><Icon d={I.check} size={15} /> Live exchange feed</span>
@@ -260,7 +260,7 @@ export default function Site() {
         <div className="s-head rv">
           <div className="s-eyebrow dark">See it in action</div>
           <h2>One screen. Everything a seller checks.</h2>
-          <p>A 60-second tour of the live dashboard: positions, key levels, OI walls, straddle decay and the position builder.</p>
+          <p>A 30-second tour of the live dashboard: positions, key levels, OI walls, straddle decay and the position builder.</p>
         </div>
         <DemoVideo />
       </section>
